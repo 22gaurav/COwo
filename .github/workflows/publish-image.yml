@@ -1,0 +1,25 @@
+# Builds the backend image for Azure. Run it by hand from the Actions tab. GitHub's registry is free for
+# public images; the image holds code only, never secrets.
+name: Publish backend image
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cowo-backend"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$image:latest" -t "$image:$GITHUB_SHA" backend
+          docker push --all-tags "$image"
+          echo "Image: \`$image:latest\`" >> "$GITHUB_STEP_SUMMARY"
