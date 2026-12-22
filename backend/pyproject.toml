@@ -35,7 +35,8 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "RUF"]
 ignore = ["B008", "S101", "RUF001", "RUF002", "RUF012"]
 
 [tool.ruff.lint.per-file-ignores]
-"app/tests/*" = ["S"]
+"app/tests/*" = ["S", "E501", "ASYNC109", "ASYNC110"]
+"app/services/llm_router/prompt.py" = ["E501"]  # prompt text
 
 [tool.pytest.ini_options]
 testpaths = ["app/tests"]

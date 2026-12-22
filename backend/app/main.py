@@ -5,12 +5,14 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health, workspaces
+from app.api import branches, health, workspaces, ws
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.scrub import configure_logging
 from app.db.seed import seed_dev_data
 from app.db.session import dispose_engine, session_scope
+from app.services.chat import registry
+from app.services.llm_router.http import close_client
 
 logger = logging.getLogger("app")
 
@@ -23,6 +25,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with session_scope() as db:
             await seed_dev_data(db)
     yield
+    await registry.drain()
+    await close_client()
     await dispose_engine()
 
 
@@ -38,7 +42,7 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
     api = APIRouter(prefix="/api/v1")
-    for module in (health, workspaces):
+    for module in (health, workspaces, branches, ws):
         api.include_router(module.router)
     app.include_router(api)
     app.include_router(health.router, include_in_schema=False)  # platform probes hit the bare paths

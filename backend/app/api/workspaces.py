@@ -24,6 +24,8 @@ from app.core.rbac import get_workspace, has_role, require_member
 from app.db.session import get_db
 from app.models import ApiKey, AuditEvent, Branch, User, Workspace, WorkspaceMember
 from app.services.audit import record_audit
+from app.services.chat import registry
+from app.services.llm_router.catalog import validate_choice
 from app.services.realtime.hub import hub
 from app.services.workspaces import add_member, create_workspace
 
@@ -103,6 +105,8 @@ async def patch_workspace(
     member = await require_member(db, workspace_id, user.id, "admin")
     workspace = await get_workspace(db, workspace_id)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    if "default_provider" in changes or "default_model" in changes:
+        validate_choice(changes.get("default_provider", ""), changes.get("default_model", ""))
     for field, value in changes.items():
         setattr(workspace, field, value)
     record_audit(
@@ -293,6 +297,7 @@ async def remove_member(
         payload={"reassigned_to": str(heir.user_id), "branches": len(reassigned_ids)},
     )
     await db.commit()
+    registry.stop_user(workspace_id, user_id)
     await hub.disconnect_user(workspace_id, user_id)
     await hub.broadcast(workspace_id, "member_updated", {"user_id": str(user_id)})
     return MemberRemoved(user_id=user_id, reassigned_branch_ids=reassigned_ids)
