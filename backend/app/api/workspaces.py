@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -283,9 +283,7 @@ async def remove_member(
         .values(assigned_to_user_id=None)
     )
     await db.execute(
-        update(ApiKey)
-        .where(ApiKey.workspace_id == workspace_id, ApiKey.owner_user_id == user_id)
-        .values(is_active=False)
+        delete(ApiKey).where(ApiKey.workspace_id == workspace_id, ApiKey.owner_user_id == user_id)
     )
     record_audit(
         db,

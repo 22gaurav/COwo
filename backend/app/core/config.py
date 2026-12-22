@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     demo_daily_turn_cap: int = 40
     demo_user_rpm: int = 6
     platform_max_output_tokens: int = 1024
+    # Merge checks return JSON, which is useless when cut off, so they get more room than a chat turn.
+    analysis_max_output_tokens: int = 3000
 
     # --- observability ---
     sentry_dsn: SecretStr = SecretStr("")

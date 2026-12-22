@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -5,14 +7,17 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import branches, health, workspaces, ws
+from app.api import billing, branches, health, merges, workspaces, ws
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.scrub import configure_logging
+from app.core.telemetry import init_sentry
 from app.db.seed import seed_dev_data
 from app.db.session import dispose_engine, session_scope
 from app.services.chat import registry
 from app.services.llm_router.http import close_client
+from app.services.merge.analysis import recover_interrupted_analyses
+from app.workers.reaper import run_reaper
 
 logger = logging.getLogger("app")
 
@@ -24,7 +29,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.warning("DEV_AUTH_BYPASS is on: anyone who can reach this server can act as a demo user")
         async with session_scope() as db:
             await seed_dev_data(db)
+    await recover_interrupted_analyses()
+    reaper = asyncio.create_task(run_reaper())
     yield
+    reaper.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await reaper
     await registry.drain()
     await close_client()
     await dispose_engine()
@@ -33,6 +43,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    init_sentry(settings)
     app = FastAPI(title="COwo API", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
@@ -42,7 +53,7 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
     api = APIRouter(prefix="/api/v1")
-    for module in (health, workspaces, branches, ws):
+    for module in (health, workspaces, branches, merges, billing, ws):
         api.include_router(module.router)
     app.include_router(api)
     app.include_router(health.router, include_in_schema=False)  # platform probes hit the bare paths

@@ -37,6 +37,8 @@ ignore = ["B008", "S101", "RUF001", "RUF002", "RUF012"]
 [tool.ruff.lint.per-file-ignores]
 "app/tests/*" = ["S", "E501", "ASYNC109", "ASYNC110"]
 "app/services/llm_router/prompt.py" = ["E501"]  # prompt text
+"app/services/merge/prompts.py" = ["E501"]
+"app/services/dag/compaction.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["app/tests"]

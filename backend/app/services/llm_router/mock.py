@@ -60,7 +60,8 @@ def _extract(payload: dict[str, Any]) -> dict[str, Any]:
                 }
                 out[f"{kind.lower()}s"].append(claim)
             else:
-                out["facts" if kind.lower() == "fact" else "open_questions"].append(text)
+                point = {"statement": text, "evidence_message_ids": [message["id"]]}
+                out["facts" if kind.lower() == "fact" else "open_questions"].append(point)
         if not found:
             for match in _IMPLICIT.finditer(content):
                 found = True
@@ -101,8 +102,6 @@ def _judge(payload: dict[str, Any]) -> dict[str, Any]:
                     "claim_index": claim["index"],
                     "decision_id": decision["id"],
                     "classification": verdict,
-                    "existing_quote": decision["statement"],
-                    "proposed_quote": claim["statement"],
                     "reason": reason,
                 }
             )

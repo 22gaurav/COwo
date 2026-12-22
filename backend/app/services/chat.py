@@ -13,7 +13,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -23,9 +22,11 @@ from app.core.ids import uuid7
 from app.core.rbac import get_workspace, require_writable
 from app.db.session import session_scope
 from app.models import Branch, Message, User
-from app.services.billing.resolver import Route, resolve_route
+from app.services.billing import ledger
+from app.services.billing.resolver import Route, authorize
 from app.services.dag.ancestry import context_ancestry
 from app.services.dag.branches import append_message, is_main, lock_branch
+from app.services.dag.compaction import compact_if_needed
 from app.services.llm_router import demo_limits, router
 from app.services.llm_router.prompt import build_plan, plan_tokens
 from app.services.llm_router.tokens import estimate_tokens
@@ -38,6 +39,7 @@ from app.services.llm_router.types import (
     Usage,
     UsageUpdate,
 )
+from app.services.people import display_names
 from app.services.realtime.hub import hub
 
 logger = logging.getLogger(__name__)
@@ -48,14 +50,6 @@ SENTINEL = None
 
 def sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
-async def display_names(db: AsyncSession, messages: list[Message]) -> dict[uuid.UUID, str]:
-    ids = {m.author_id for m in messages if m.author_id}
-    if not ids:
-        return {}
-    rows = await db.execute(select(User.id, User.display_name).where(User.id.in_(ids)))
-    return {row.id: row.display_name for row in rows}
 
 
 def cache_cold_reason(ancestry: list[Message], provider: str, model: str) -> str | None:
@@ -144,34 +138,50 @@ async def admit(
     """Everything that may refuse the turn happens here, before the first SSE byte, so refusals keep their
     HTTP status. The user message, quota counters and credit reservation commit together or not at all."""
     workspace = await get_workspace(db, branch.workspace_id)
-    route = await resolve_route(db, workspace, user.id, branch.model_provider, branch.model_name)
-    if route.is_demo_free_tier:
-        demo_limits.check_burst(user.id)
-
-    if route.is_demo_free_tier:
-        await demo_limits.consume_daily_turn(db, workspace.id)
-    branch = await lock_branch(db, branch.id)
+    branch = await db.get_one(Branch, branch.id, populate_existing=True)
     require_writable(branch)
     if retry_message_id is not None:
-        message = await db.get(Message, retry_message_id)
-        if message is None or message.id != branch.head_message_id or message.role != "user":
+        last = await db.get(Message, retry_message_id)
+        if last is None or last.id != branch.head_message_id or last.role != "user":
             raise AppError(409, "NOT_RETRYABLE", "Only the last message of a thread can be retried")
-    else:
-        message = await append_message(db, branch, role="user", content=content, author_id=user.id)
+
     ancestry = await context_ancestry(db, branch)
+    turn_id = uuid7()
+    # The prompt is sized before any row is locked. `draft` is not saved yet.
+    draft = Message(role="user", content=content, author_id=user.id, meta={})
+    prompt_messages = ancestry if retry_message_id else [*ancestry, draft]
     plan = build_plan(
-        ancestry,
+        prompt_messages,
         fork_message_id=branch.fork_message_id,
         is_main=is_main(branch),
         workspace_context=workspace.shared_context,
-        names=await display_names(db, ancestry),
+        names=await display_names(db, prompt_messages),
     )
+    route = await authorize(
+        db,
+        workspace,
+        key=f"turn:{turn_id}",
+        user_id=user.id,
+        branch_id=branch.id,
+        provider=branch.model_provider,
+        model=branch.model_name,
+        input_tokens=plan_tokens(plan),
+    )
+    if route.is_demo_free_tier:
+        await demo_limits.consume_daily_turn(db, workspace.id)
+        demo_limits.check_burst(user.id)
+    branch = await lock_branch(db, branch.id)
+    require_writable(branch)
+    user_message_id = retry_message_id
+    if user_message_id is None:
+        message = await append_message(db, branch, role="user", content=content, author_id=user.id)
+        user_message_id = message.id
     await db.commit()
     return Turn(
-        turn_id=uuid7(),
+        turn_id=turn_id,
         user_id=user.id,
         branch=branch,
-        user_message_id=message.id,
+        user_message_id=user_message_id,
         route=route,
         plan=plan,
         ancestry=ancestry,
@@ -269,6 +279,7 @@ async def finalize(turn: Turn, *, aborted: bool, error: ProviderError | None) ->
         "cost_micro_usd": cost,
         "billing_mode_used": turn.route.billing_mode,
         "is_demo_free_tier": turn.route.is_demo_free_tier,
+        "requested_by": str(turn.user_id),
         "aborted": aborted,
         "finish_reason": "error" if error else turn.finish,
     }
@@ -282,8 +293,12 @@ async def finalize(turn: Turn, *, aborted: bool, error: ProviderError | None) ->
     message_id = uuid7()
     # Keep a stopped reply even when it is empty: the thread should show that someone stopped it.
     keep = bool(content) or aborted
+    reservation, warnings = turn.route.reservation, []
     async with session_scope() as db:
-        branch = await lock_branch(db, turn.branch.id)
+        if reservation:
+            _, _, branch = await ledger.lock_accounts(db, reservation)
+        else:
+            branch = await lock_branch(db, turn.branch.id)
         if keep:
             await append_message(
                 db,
@@ -293,6 +308,10 @@ async def finalize(turn: Turn, *, aborted: bool, error: ProviderError | None) ->
                 meta=meta,
                 message_id=message_id,
                 token_count=usage.output_tokens or None,
+            )
+        if reservation:
+            warnings = await ledger.settle(
+                db, reservation, cost=cost, usage=usage, message_id=message_id if keep else None
             )
         body: dict[str, Any] = {
             "user_message_id": str(turn.user_message_id),
@@ -308,6 +327,17 @@ async def finalize(turn: Turn, *, aborted: bool, error: ProviderError | None) ->
     for name, data in outcome_events(body):
         turn.emit(name, data)
     await hub.branch_event(branch, "branch_updated", {"state": "idle"})
+    await announce_warnings(branch, turn.user_id, warnings)
+
+
+async def announce_warnings(branch: Branch, user_id: uuid.UUID, warnings: list[ledger.QuotaWarning]) -> None:
+    for warning in warnings:
+        data = {"scope": warning.scope, "percent": warning.percent}
+        if warning.scope == "branch":
+            await hub.branch_event(branch, "quota_warning", data)
+        else:
+            audience = {user_id} if warning.scope == "member" else None
+            await hub.broadcast(branch.workspace_id, "quota_warning", data, audience=audience)
 
 
 def outcome_events(body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -373,6 +403,7 @@ async def begin_turn(
         try:
             registry.acquire(branch.id)
             acquired = True
+            await compact_if_needed(branch, user.id, content)
             turn = await admit(
                 db,
                 branch=branch,
