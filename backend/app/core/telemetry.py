@@ -32,12 +32,21 @@ def init_sentry(settings: Settings) -> bool:
     sentry_sdk.init(
         dsn=dsn,
         environment=settings.env,
-        send_default_pii=False,
-        include_local_variables=False,
         max_request_body_size="never",
+        # Sentry 3 collects all of this by default.
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": False,
+        },
         traces_sample_rate=0.0,
         before_send=before_send,  # type: ignore[arg-type]
-        before_send_transaction=before_send,  # type: ignore[arg-type]
         before_breadcrumb=before_send,
     )
     return True

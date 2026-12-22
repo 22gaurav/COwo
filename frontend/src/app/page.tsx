@@ -1,3 +1,5 @@
-export default function Home() {
-  return <main className="p-8">COwo is running.</main>;
+import { App } from "@/components/App";
+
+export default function Page() {
+  return <App />;
 }

@@ -155,7 +155,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "sentry-sdk", extras = ["fastapi"], marker = "extra == 'sentry'", specifier = ">=2.19" },
+    { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=3.1,<4" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36,<2.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
@@ -166,7 +166,7 @@ dev = [
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=0.25" },
     { name = "ruff", specifier = ">=0.8" },
-    { name = "sentry-sdk", extras = ["fastapi"], specifier = ">=2.19" },
+    { name = "sentry-sdk", specifier = ">=3.1,<4" },
     { name = "websockets", specifier = ">=14" },
 ]
 

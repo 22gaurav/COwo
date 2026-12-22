@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from app.core import telemetry
+from app.core.config import get_settings
 from app.core.scrub import REDACTED, ScrubbingFormatter, scrub, scrub_text
 from app.core.vault import unseal
 from app.db.session import session_scope
@@ -481,3 +482,35 @@ async def test_provider_errors_do_not_leak_keys_into_logs(users, ws, caplog):
     formatter = ScrubbingFormatter()
     assert secret not in response.text
     assert secret not in "\n".join(formatter.format(r) for r in caplog.records)
+
+
+def test_sentry_starts_with_a_dsn_and_sends_no_secrets(monkeypatch):
+    """Uses the real SDK, with only its network transport replaced."""
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    sent: list[str] = []
+
+    class Capture(Transport):
+        def capture_envelope(self, envelope):
+            sent.append(envelope.serialize().decode())
+
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(sentry_sdk, "init", lambda **options: real_init(transport=Capture, **options))
+    secret = "sk-" + "a1B2" * 8
+    settings = get_settings().model_copy(
+        update={"sentry_dsn": SecretStr("https://key@o1.ingest.sentry.io/1")}
+    )
+    try:
+        assert telemetry.init_sentry(settings)
+        try:
+            local_value = f"local {secret}"
+            raise RuntimeError(f"provider refused {secret}")
+        except RuntimeError as exc:
+            sentry_sdk.capture_exception(exc)
+        sentry_sdk.flush()
+        assert "provider refused" in "".join(sent)
+        assert secret not in "".join(sent) and local_value not in "".join(sent)
+    finally:
+        sentry_sdk.get_client().close()
+        real_init()

@@ -17,10 +17,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-sentry = ["sentry-sdk[fastapi]>=2.19"]
+sentry = ["sentry-sdk>=3.1,<4"]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-asyncio>=0.25", "ruff>=0.8", "websockets>=14", "sentry-sdk[fastapi]>=2.19"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.25", "ruff>=0.8", "websockets>=14", "sentry-sdk>=3.1,<4"]
 
 [tool.uv]
 package = false

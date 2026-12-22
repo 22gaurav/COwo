@@ -13,9 +13,13 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@clerk/react": "^6.22.4",
+    "@sentry/nextjs": "^11.29.0",
     "next": "^16.5.3",
     "react": "~19.2",
-    "react-dom": "~19.2"
+    "react-dom": "~19.2",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
