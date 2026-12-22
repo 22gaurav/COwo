@@ -82,8 +82,8 @@ function ClerkSession({ children }: { children: React.ReactNode }) {
   const clerk = useClerk();
   const api = useMemo(
     () =>
-      createApi(async () => {
-        const token = await getToken();
+      createApi(async (fresh = false) => {
+        const token = await getToken({ skipCache: fresh });
         if (!token) throw new Error("Your session has ended. Sign in again.");
         return { token };
       }),

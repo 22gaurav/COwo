@@ -3,6 +3,7 @@ import { API_URL, type Api } from "@/lib/api";
 import type { WsEvent } from "@/lib/types";
 
 const FORBIDDEN = 4403;
+const RENEW_MS = 30_000; // Clerk tokens last 60 seconds, and the server closes the socket when one expires
 
 /** Workspace events over one WebSocket. `onEvent` also gets a "connected" event, the cue to refetch. */
 export function useRealtime(api: Api, workspaceId: string, onEvent: (event: WsEvent) => void) {
@@ -51,9 +52,21 @@ export function useRealtime(api: Api, workspaceId: string, onEvent: (event: WsEv
       };
     }
 
+    async function renew() {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      try {
+        const who = await api.credentials(true);
+        if ("token" in who && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "auth", ...who }));
+      } catch {
+        // The server closes the socket when the token runs out, and the normal reconnect takes over.
+      }
+    }
+
     void connect();
+    const renewal = setInterval(() => void renew(), RENEW_MS);
     return () => {
       stopped = true;
+      clearInterval(renewal);
       clearTimeout(timer);
       socket?.close();
     };

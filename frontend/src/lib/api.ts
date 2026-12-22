@@ -6,8 +6,8 @@ import type {
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 const BASE = `${API_URL}/api/v1`;
 
-/** How this tab proves who it is: a demo email, or a Clerk session token. */
-export type Credentials = () => Promise<{ dev_user: string } | { token: string }>;
+/** How this tab proves who it is: a demo email, or a Clerk session token (`fresh` skips Clerk's cache). */
+export type Credentials = (fresh?: boolean) => Promise<{ dev_user: string } | { token: string }>;
 
 export class ApiError extends Error {
   constructor(

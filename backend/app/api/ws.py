@@ -49,14 +49,26 @@ async def workspace_events(websocket: WebSocket, workspace_id: uuid.UUID) -> Non
             await require_member(db, workspace_id, identity.user.id)
         await websocket.send_json({"type": "ready", "data": {"online": hub.online_users(workspace_id)}})
         while True:
-            # The socket lives no longer than the session token; the client reconnects with a new one.
+            # The socket lives no longer than the session token. Clerk tokens last a minute, so the client
+            # sends a new auth message before then instead of reconnecting.
             remaining = None if identity.expires_at is None else max(0.0, identity.expires_at - time.time())
-            await asyncio.wait_for(websocket.receive_text(), remaining)
+            renewal = await asyncio.wait_for(websocket.receive_json(), remaining)
+            if not isinstance(renewal, dict) or renewal.get("type") != "auth":
+                continue
+            async with session_scope() as db:
+                renewed = await authenticate(
+                    db, dev_user=renewal.get("dev_user"), bearer=renewal.get("token")
+                )
+            if renewed.user.id != identity.user.id:
+                raise AppError(403, "FORBIDDEN", "This connection belongs to someone else")
+            identity = renewed
     except (WebSocketDisconnect, RuntimeError):
         pass
+    except (ValueError, KeyError):
+        await websocket.close(code=UNAUTHENTICATED, reason="BAD_MESSAGE")
     except TimeoutError:
         await websocket.close(code=UNAUTHENTICATED, reason="TOKEN_EXPIRED")
-    except AppError:
-        await websocket.close(code=FORBIDDEN, reason="Access revoked")
+    except AppError as exc:
+        await websocket.close(code=FORBIDDEN if exc.status == 403 else UNAUTHENTICATED, reason=exc.code)
     finally:
         await hub.leave(workspace_id, connection)

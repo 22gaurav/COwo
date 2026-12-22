@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import time
 import uuid
 
 import httpx
@@ -549,3 +550,26 @@ async def test_websocket_auth_presence_and_revocation(users, ws, server):
         await asyncio.wait_for(bob.socket.wait_closed(), 3)
         assert bob.socket.close_code == 4403
         assert await close_code({"type": "auth", "dev_user": users.bob.email}) == 4403
+
+
+async def test_websocket_outlives_its_token_only_when_renewed(users, ws, server, monkeypatch):
+    from app.api import ws as ws_api
+    from app.core.auth import Identity
+
+    real = ws_api.authenticate
+
+    async def short_lived(db, **who):
+        return Identity((await real(db, **who)).user, expires_at=time.time() + 0.6)
+
+    monkeypatch.setattr(ws_api, "authenticate", short_lived)
+    async with Socket(server, ws, users.alice) as renewed, Socket(server, ws, users.bob) as silent:
+        for _ in range(4):
+            await asyncio.sleep(0.25)
+            await renewed.socket.send(json.dumps({"type": "auth", "dev_user": users.alice.email}))
+        await asyncio.wait_for(silent.socket.wait_closed(), 2)
+        assert silent.socket.close_code == 4401
+        assert renewed.socket.close_code is None
+        # Nobody can turn an open connection into someone else's.
+        await renewed.socket.send(json.dumps({"type": "auth", "dev_user": users.bob.email}))
+        await asyncio.wait_for(renewed.socket.wait_closed(), 2)
+        assert renewed.socket.close_code == 4403

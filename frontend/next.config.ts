@@ -16,6 +16,8 @@ const config: NextConfig = {
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || "",
     NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN || "",
   },
+  // Codespaces serves `next dev` from its own domain, which Next.js blocks unless it is named here.
+  allowedDevOrigins: process.env.APP_PUBLIC_URL ? [new URL(process.env.APP_PUBLIC_URL).hostname] : [],
   turbopack: { root: __dirname },
 };
 
