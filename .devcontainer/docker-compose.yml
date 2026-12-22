@@ -1,0 +1,17 @@
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/python:3.12
+    command: sleep infinity
+    volumes: ["../..:/workspaces:cached"]
+    # Share the database's network namespace, so localhost:5432 works as it does outside Codespaces.
+    network_mode: service:db
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cowo
+      POSTGRES_PASSWORD: cowo
+      POSTGRES_DB: cowo
+    volumes: ["devpgdata:/var/lib/postgresql/data"]
+volumes:
+  devpgdata:

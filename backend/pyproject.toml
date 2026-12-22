@@ -1,0 +1,45 @@
+[project]
+name = "cowo-backend"
+version = "0.1.0"
+description = "Git-style multiplayer LLM workspace (modular monolith)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "sqlalchemy[asyncio]>=2.0.36,<2.1",
+  "asyncpg>=0.30",
+  "alembic>=1.14",
+  "pydantic>=2.10,<3",
+  "pydantic-settings>=2.6",
+  "httpx>=0.28,<1",
+  "cryptography>=44",
+  "pyjwt[crypto]>=2.10",
+]
+
+[project.optional-dependencies]
+sentry = ["sentry-sdk[fastapi]>=2.19"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.25", "ruff>=0.8", "websockets>=14", "sentry-sdk[fastapi]>=2.19"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "RUF"]
+ignore = ["B008", "S101", "RUF001", "RUF002", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"app/tests/*" = ["S"]
+
+[tool.pytest.ini_options]
+testpaths = ["app/tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = "-q"

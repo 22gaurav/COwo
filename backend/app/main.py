@@ -1,0 +1,48 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import health, workspaces
+from app.core.config import get_settings
+from app.core.errors import install_error_handlers
+from app.core.scrub import configure_logging
+from app.db.seed import seed_dev_data
+from app.db.session import dispose_engine, session_scope
+
+logger = logging.getLogger("app")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    if settings.dev_auth_bypass:
+        logger.warning("DEV_AUTH_BYPASS is on: anyone who can reach this server can act as a demo user")
+        async with session_scope() as db:
+            await seed_dev_data(db)
+    yield
+    await dispose_engine()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    app = FastAPI(title="COwo API", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Dev-User", "X-Admin-Secret"],
+    )
+    install_error_handlers(app)
+    api = APIRouter(prefix="/api/v1")
+    for module in (health, workspaces):
+        api.include_router(module.router)
+    app.include_router(api)
+    app.include_router(health.router, include_in_schema=False)  # platform probes hit the bare paths
+    return app
+
+
+app = create_app()
