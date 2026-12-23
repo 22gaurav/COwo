@@ -10,6 +10,8 @@ import websockets
 from sqlalchemy import text
 
 from app.db.session import session_scope
+from app.services.contracts.ledger import write_contract
+from app.services.contracts.schemas import Proposal
 from app.services.llm_router import http as llm_http
 
 
@@ -119,3 +121,55 @@ def gemini_ok(text_: str = "Hello from Gemini", prompt: int = 50, output: int = 
             "usageMetadata": {"promptTokenCount": prompt, "candidatesTokenCount": output},
         },
     )
+
+
+# --- agent runs and contracts --------------------------------------------------------------------
+
+LOGIN = {
+    "request": {"email": "string", "password": "string"},
+    "response": {"user": {"type": "object", "fields": {"id": "string"}}},
+    "auth": "none",
+}
+
+
+async def start(
+    api, branch: dict, goal: str = "Build POST /api/v1/logout", expect: int = 201, **body
+) -> dict:
+    return await api.post(f"/branches/{branch['id']}/runs", {"goal": goal, **body}, expect)
+
+
+async def until(api, run_id: str, *statuses: str) -> dict:
+    async def reached():
+        run = await api.get(f"/runs/{run_id}")
+        return run if run["status"] in statuses else None
+
+    return await wait_until(reached, timeout=10)
+
+
+async def in_step(api, run_id: str, kind: str) -> dict:
+    async def reached():
+        run = await api.get(f"/runs/{run_id}")
+        return run if any(s["step_type"] == kind and s["status"] == "running" for s in run["steps"]) else None
+
+    return await wait_until(reached)
+
+
+async def add_contract(
+    ws, key: str = "POST /api/v1/login", schema: dict = LOGIN, domain: str = "backend"
+) -> None:
+    proposal = Proposal(contract_type="api_route", contract_key=key, schema_json=schema)
+    async with session_scope() as db:
+        await write_contract(
+            db,
+            uuid.UUID(ws.id),
+            contract_type="api_route",
+            contract_key=proposal.contract_key,
+            schema=proposal.schema_json,
+            current=None,
+            owner_domain=domain,
+        )
+        await db.commit()
+
+
+def kinds(run: dict) -> list[str]:
+    return [s["step_type"] for s in run["steps"]]

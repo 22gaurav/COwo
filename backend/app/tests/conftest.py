@@ -72,6 +72,20 @@ def settings(monkeypatch: pytest.MonkeyPatch):
     return override
 
 
+@pytest.fixture
+def free_chain(settings):
+    from pydantic import SecretStr
+
+    return settings(
+        llm_provider="free_chain",
+        gemini_api_key=SecretStr("g"),
+        groq_api_key=SecretStr("q"),
+        openrouter_api_key=SecretStr("o"),
+        llm_max_retries=1,
+        demo_user_rpm=1000,
+    )
+
+
 class Api:
     """A client signed in as one demo user."""
 

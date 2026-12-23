@@ -366,20 +366,6 @@ def test_openrouter_is_limited_to_free_models():
     assert not catalog.is_free_openrouter_model("anthropic/claude-opus-5-6")
 
 
-@pytest.fixture
-def free_chain(settings):
-    from pydantic import SecretStr
-
-    return settings(
-        llm_provider="free_chain",
-        gemini_api_key=SecretStr("g"),
-        groq_api_key=SecretStr("q"),
-        openrouter_api_key=SecretStr("o"),
-        llm_max_retries=1,
-        demo_user_rpm=1000,
-    )
-
-
 async def test_free_chain_falls_back_in_order(users, ws, free_chain):
     calls = []
 
