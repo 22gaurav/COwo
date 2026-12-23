@@ -33,8 +33,8 @@ class PoolExhausted(AppError):
         super().__init__(
             402,
             "POOL_EXHAUSTED",
-            "The team's credit pool cannot cover this message. Ask an admin to top it up, or use your own "
-            "API key. Nothing in this thread was lost.",
+            "The team's credit pool cannot cover the next message or step. Ask an admin to top it up, or use "
+            "your own API key. Nothing in this thread was lost.",
         )
 
 
@@ -45,6 +45,7 @@ class Reservation:
     user_id: uuid.UUID
     branch_id: uuid.UUID
     amount: int
+    run_step_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ async def reserve(
     user_id: uuid.UUID,
     branch_id: uuid.UUID,
     est_max: int,
+    run_step_id: uuid.UUID | None = None,
     detail: dict[str, Any] | None = None,
 ) -> Reservation:
     """Hold the worst-case cost before calling the model. Raises 402 if it does not fit."""
@@ -105,7 +107,7 @@ async def reserve(
         raise AppError(
             402,
             "MEMBER_CAP_REACHED",
-            "This message would exceed your monthly budget. Ask an admin to raise it.",
+            "The next message or step would exceed your monthly budget. Ask an admin to raise it.",
         )
     member.member_period_reserved_micro_usd += est_max
 
@@ -115,7 +117,7 @@ async def reserve(
         raise AppError(
             402,
             "BRANCH_CAP_REACHED",
-            "This message would exceed this thread's budget. Ask an admin to raise it.",
+            "The next message or step would exceed this thread's budget. Ask an admin to raise it.",
         )
     branch.branch_reserved_micro_usd += est_max
 
@@ -124,6 +126,7 @@ async def reserve(
             workspace_id=workspace_id,
             user_id=user_id,
             branch_id=branch_id,
+            run_step_id=run_step_id,
             idempotency_key=key,
             entry_type="reserve",
             amount_micro_usd=est_max,
@@ -131,7 +134,7 @@ async def reserve(
         )
     )
     await db.flush()
-    return Reservation(key, workspace_id, user_id, branch_id, est_max)
+    return Reservation(key, workspace_id, user_id, branch_id, est_max, run_step_id)
 
 
 async def lock_accounts(
@@ -159,6 +162,7 @@ async def _close(
             workspace_id=reservation.workspace_id,
             user_id=reservation.user_id,
             branch_id=reservation.branch_id,
+            run_step_id=reservation.run_step_id,
             message_id=message_id,
             idempotency_key=f"{reservation.key}:close",
             entry_type=entry_type,
@@ -235,21 +239,41 @@ async def release_orphans() -> int:
         ).all()
     released = 0
     for row in rows:
-        if row.user_id is None or row.branch_id is None:
-            continue
-        held = Reservation(
-            row.idempotency_key, row.workspace_id, row.user_id, row.branch_id, row.amount_micro_usd
-        )
-        async with session_scope() as db:
-            sub, member, branch = await lock_accounts(db, held)
-            if await _close(
-                db, held, "release", held.amount, {"reason": "orphaned", "reserve_key": held.key}
-            ):
-                sub.reserved_micro_usd -= held.amount
-                member.member_period_reserved_micro_usd -= held.amount
-                branch.branch_reserved_micro_usd -= held.amount
-                released += 1
-            await db.commit()
+        released += await _release(row, "orphaned")
     if released:
         logger.warning("released %d orphaned credit reservations", released)
     return released
+
+
+async def _release(row: CreditLedger, reason: str) -> bool:
+    """Gives a hold back in full. False when it was already settled or released."""
+    if row.user_id is None or row.branch_id is None:
+        return False
+    held = Reservation(
+        row.idempotency_key,
+        row.workspace_id,
+        row.user_id,
+        row.branch_id,
+        row.amount_micro_usd,
+        row.run_step_id,
+    )
+    async with session_scope() as db:
+        sub, member, branch = await lock_accounts(db, held)
+        closed = await _close(db, held, "release", held.amount, {"reason": reason, "reserve_key": held.key})
+        if closed:
+            sub.reserved_micro_usd -= held.amount
+            member.member_period_reserved_micro_usd -= held.amount
+            branch.branch_reserved_micro_usd -= held.amount
+        await db.commit()
+    return closed
+
+
+async def release_key(key: str, *, reason: str) -> bool:
+    """Releases one hold right away, when it is certain that nobody will settle it."""
+    async with session_scope() as db:
+        row = await db.scalar(
+            select(CreditLedger).where(
+                CreditLedger.idempotency_key == key, CreditLedger.entry_type == "reserve"
+            )
+        )
+    return row is not None and await _release(row, reason)

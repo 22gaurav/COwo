@@ -5,22 +5,9 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from app.api.schemas import Cap, DomainRole, In, Name
+from app.core.paths import repo_path
 
 Visibility = Literal["private", "team"]
-
-
-def repo_path(value: str) -> str:
-    """A relative path inside the project, such as `frontend/login.tsx` or the glob `frontend/**`."""
-    value = value.strip().removeprefix("./")
-    if (
-        not value
-        or value.startswith("/")
-        or "\\" in value
-        or any(part in ("", ".", "..") for part in value.split("/"))
-        or not value.isprintable()
-    ):
-        raise ValueError("Use a relative path such as frontend/login.tsx")
-    return value
 
 
 RepoPath = Annotated[str, Field(max_length=300), AfterValidator(repo_path)]

@@ -21,7 +21,10 @@ from app.core.rbac import (
     visible_branches,
 )
 from app.db.session import get_db
-from app.models import Branch, Message, User
+from app.models import AgentRun, Branch, Message, User
+from app.models.runs import RUN_OPEN_STATUSES
+from app.services.agent_runner.control import close_branch_runs
+from app.services.agent_runner.runner import runs
 from app.services.audit import record_audit
 from app.services.chat import Turn, begin_turn, registry, relay, replay
 from app.services.dag.ancestry import history_page
@@ -218,6 +221,14 @@ async def patch_branch(
             raise AppError(
                 409, "BRANCH_IN_USE", "Close its merge request and unassign it before making it private"
             )
+        if body.visibility == "private" and await db.scalar(
+            select(AgentRun.id).where(
+                AgentRun.branch_id == branch.id,
+                AgentRun.status.in_(RUN_OPEN_STATUSES),
+                AgentRun.current_driver_id != user.id,
+            )
+        ):
+            raise AppError(409, "BRANCH_IN_USE", "A teammate is driving an agent run here")
         branch.visibility = body.visibility
     if "assigned_to_user_id" in changes:
         if body.assigned_to_user_id is not None:
@@ -239,6 +250,9 @@ async def patch_branch(
         payload={"fields": sorted(changes)},  # names only: a private title must not reach the audit log
     )
     await db.commit()
+    runs.visibility_changed(branch)
+    if body.status == "archived":
+        await close_branch_runs(branch.id, "BRANCH_CLOSED")
     if branch.assigned_to_user_id and "assigned_to_user_id" in changes:
         await hub.branch_event(
             branch, "branch_assigned", {"assigned_to_user_id": str(branch.assigned_to_user_id)}

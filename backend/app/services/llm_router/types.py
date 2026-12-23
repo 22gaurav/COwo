@@ -34,7 +34,7 @@ class PromptPlan:
 
     system: str  # layer 1
     tools: tuple[dict[str, Any], ...] = ()  # layer 1, sorted by name
-    workspace_context: str = ""  # layer 2
+    workspace_context: str = ""  # layer 2: contracts, security rules, shared documents
     shared: tuple[PromptMessage, ...] = ()  # layer 3; cache breakpoint right after
     volatile: tuple[PromptMessage, ...] = ()  # layer 4; ends with the new user prompt
 
@@ -49,7 +49,7 @@ class LLMRequest:
     max_output_tokens: int
     use_cache: bool = True
     cache_key: str = ""
-    task: Literal["chat", "extract", "judge", "compact"] = "chat"
+    task: Literal["chat", "agent", "extract", "judge", "compact"] = "chat"
     json_schema: dict[str, Any] | None = None
     # Structured copy of the input, read only by MockLLMProvider so its JSON is deterministic.
     mock_payload: dict[str, Any] = field(default_factory=dict)

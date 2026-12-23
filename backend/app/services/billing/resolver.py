@@ -140,6 +140,7 @@ async def authorize(
     input_tokens: int,
     cheap: bool = False,
     max_output_tokens: int | None = None,
+    run_step_id: uuid.UUID | None = None,
 ) -> Route:
     """Pick the route and, for the team pool, reserve its worst-case cost in the caller's transaction."""
     mode = workspace.billing_mode
@@ -161,6 +162,7 @@ async def authorize(
                 workspace_id=workspace.id,
                 user_id=user_id,
                 branch_id=branch_id,
+                run_step_id=run_step_id,
                 est_max=est_max,
                 detail={"estimated_input_tokens": input_tokens, "max_output_tokens": output},
             )

@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from app.core.config import get_settings
+from app.services.llm_router.mock_agent import agent_reply
 from app.services.llm_router.providers import LLMProvider
 from app.services.llm_router.tokens import estimate_tokens
 from app.services.llm_router.types import Finished, LLMRequest, ProviderEvent, TextDelta, Usage, UsageUpdate
@@ -165,7 +166,11 @@ class MockLLMProvider(LLMProvider):
             result = (_extract if request.task == "extract" else _judge)(request.mock_payload)
             pieces = [json.dumps(result)]
         else:
-            text = _compact(request) if request.task == "compact" else _chat(request)
+            if request.task == "agent":
+                await asyncio.sleep(get_settings().mock_step_delay_ms / 1000)
+                text = agent_reply(request.mock_payload)
+            else:
+                text = _compact(request) if request.task == "compact" else _chat(request)
             pieces = re.findall(r"\S+\s*", text)
 
         produced = 0

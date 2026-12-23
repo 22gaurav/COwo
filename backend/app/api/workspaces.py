@@ -23,6 +23,7 @@ from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT, paginate, split_page
 from app.core.rbac import get_workspace, has_role, require_member
 from app.db.session import get_db
 from app.models import ApiKey, AuditEvent, Branch, User, Workspace, WorkspaceMember
+from app.services.agent_runner.control import driver_left
 from app.services.audit import record_audit
 from app.services.chat import registry
 from app.services.llm_router.catalog import validate_choice
@@ -300,6 +301,7 @@ async def remove_member(
     await db.commit()
     registry.stop_user(workspace_id, user_id)
     await hub.disconnect_user(workspace_id, user_id)
+    await driver_left(workspace_id, user_id)
     await hub.broadcast(workspace_id, "member_updated", {"user_id": str(user_id)})
     return MemberRemoved(user_id=user_id, reassigned_branch_ids=reassigned_ids)
 

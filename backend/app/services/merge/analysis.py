@@ -73,7 +73,7 @@ def _parse[T: Strict](text: str, schema: type[T]) -> T:
 
 
 async def _ask(
-    mr: MergeRequest, source: Branch, payer_id: uuid.UUID, request: LLMRequest, *, first: bool
+    workspace_id: uuid.UUID, source: Branch, payer_id: uuid.UUID, request: LLMRequest, *, first: bool
 ) -> Any:
     if plan_tokens(request.plan) > get_settings().context_budget_tokens:
         raise NeedsHumanReview(
@@ -81,7 +81,7 @@ async def _ask(
         )
     try:
         return await billed_completion(
-            workspace_id=mr.workspace_id,
+            workspace_id=workspace_id,
             user_id=payer_id,
             branch_id=source.id,
             provider=source.model_provider,
@@ -115,7 +115,7 @@ async def extract(
             .limit(100)
         )
         request = extract_request(messages, names, list(topics))
-    completion = await _ask(mr, source, payer_id, request, first=True)
+    completion = await _ask(mr.workspace_id, source, payer_id, request, first=True)
     summary = _parse(completion.text, Extraction).model_dump()
     refs = {f"m{i}": str(m.id) for i, m in enumerate(messages, 1)}
     for section in ("decisions", "facts", "constraints", "open_questions"):
@@ -127,15 +127,15 @@ async def extract(
 
 
 async def judge(
-    mr: MergeRequest, source: Branch, claims: list[dict[str, Any]], payer_id: uuid.UUID
+    workspace_id: uuid.UUID, source: Branch, claims: list[dict[str, Any]], payer_id: uuid.UUID
 ) -> list[dict[str, Any]]:
     """One entry per (claim, decision) overlap, and one NO_CONFLICT entry for each claim with none."""
     async with session_scope() as db:
-        decisions = await relevant_decisions(db, mr.workspace_id, claims)
+        decisions = await relevant_decisions(db, workspace_id, claims)
     verdicts: dict[tuple[int, str], tuple[str, str]] = {}
     by_ref = {f"d{i}": d for i, d in enumerate(decisions, 1)}
     if claims and decisions:
-        completion = await _ask(mr, source, payer_id, judge_request(claims, decisions), first=False)
+        completion = await _ask(workspace_id, source, payer_id, judge_request(claims, decisions), first=False)
         for item in _parse(completion.text, Judgement).assessments:
             if item.decision_id not in by_ref or item.claim_index >= len(claims):
                 raise NeedsHumanReview("The automatic check cited a decision that does not exist.")
@@ -198,7 +198,7 @@ async def analyze(merge_request_id: str, payer_id: str) -> None:
     report: dict[str, Any] = {"items": [], "manual_review": False, "source_head_id": str(source_head)}
     try:
         summary, report["checked_by"] = await extract(mr, source, messages, uuid.UUID(payer_id))
-        report["items"] = await judge(mr, source, ledger_claims(summary), uuid.UUID(payer_id))
+        report["items"] = await judge(mr.workspace_id, source, ledger_claims(summary), uuid.UUID(payer_id))
     except NeedsHumanReview as exc:
         report.update(manual_review=True, manual_review_reason=str(exc))
     except Exception:

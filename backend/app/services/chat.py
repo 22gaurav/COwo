@@ -10,12 +10,11 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.idempotency import STREAM_LEASE, Idempotent
 from app.core.ids import uuid7
@@ -23,22 +22,16 @@ from app.core.rbac import get_workspace, require_writable
 from app.db.session import session_scope
 from app.models import Branch, Message, User
 from app.services.billing import ledger
-from app.services.billing.resolver import Route, authorize
+from app.services.billing.resolver import authorize
+from app.services.contracts.engine import alert_summary
+from app.services.contracts.ledger import prompt_context
 from app.services.dag.ancestry import context_ancestry
 from app.services.dag.branches import append_message, is_main, lock_branch
 from app.services.dag.compaction import compact_if_needed
-from app.services.llm_router import demo_limits, router
+from app.services.llm_router import demo_limits
 from app.services.llm_router.prompt import build_plan, plan_tokens
-from app.services.llm_router.tokens import estimate_tokens
-from app.services.llm_router.types import (
-    Finished,
-    LLMRequest,
-    PromptPlan,
-    ProviderError,
-    TextDelta,
-    Usage,
-    UsageUpdate,
-)
+from app.services.llm_router.types import LLMRequest
+from app.services.model_call import ModelCall
 from app.services.people import display_names
 from app.services.realtime.hub import hub
 
@@ -52,16 +45,6 @@ def sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def cache_cold_reason(ancestry: list[Message], provider: str, model: str) -> str | None:
-    """A provider's prompt cache is per model, so switching mid-branch starts it cold."""
-    previous = next((m for m in reversed(ancestry) if m.role == "assistant" and m.meta.get("model")), None)
-    if previous is None:
-        return None
-    return (
-        "model_switched" if (previous.meta["provider"], previous.meta["model"]) != (provider, model) else None
-    )
-
-
 @dataclass
 class Turn:
     """Everything the streaming task needs once admission has succeeded."""
@@ -70,38 +53,41 @@ class Turn:
     user_id: uuid.UUID
     branch: Branch
     user_message_id: uuid.UUID
-    route: Route
-    plan: PromptPlan
+    call: ModelCall
     ancestry: list[Message]
     idempotent: Idempotent
-    stop: asyncio.Event = field(default_factory=asyncio.Event)
-    queue: "asyncio.Queue[str | None]" = field(default_factory=asyncio.Queue)
-    text: list[str] = field(default_factory=list)
-    usage: Usage = field(default_factory=Usage)
-    candidate: router.Candidate | None = None
-    finish: str = "stop"
+    queue: "asyncio.Queue[str | None]"
+
+    @property
+    def stop(self) -> asyncio.Event:
+        return self.call.stop
 
     def emit(self, event: str, data: dict[str, Any]) -> None:
         self.queue.put_nowait(sse(event, data))
 
 
 class TurnRegistry:
-    """One reply at a time per branch, which keeps each thread linear. In memory: single process."""
+    """One writer at a time per branch, a reply or a running agent, which keeps each thread linear.
+    In memory: single process."""
 
     def __init__(self) -> None:
-        self.busy: set[uuid.UUID] = set()
+        self.busy: dict[uuid.UUID, str] = {}
         self.turns: dict[uuid.UUID, Turn] = {}
         self.tasks: set[asyncio.Task[None]] = set()
 
-    def acquire(self, branch_id: uuid.UUID) -> None:
-        if branch_id in self.busy:
+    def acquire(self, branch_id: uuid.UUID, writer: Literal["reply", "agent"] = "reply") -> None:
+        if holder := self.busy.get(branch_id):
             raise AppError(
-                409, "BRANCH_BUSY", "A reply is already being written in this thread. Wait for it to end."
+                409,
+                "BRANCH_BUSY",
+                "An agent is working in this thread. Steer it, or pause it first."
+                if holder == "agent"
+                else "A reply is already being written in this thread. Wait for it to end.",
             )
-        self.busy.add(branch_id)
+        self.busy[branch_id] = writer
 
     def release(self, branch_id: uuid.UUID) -> None:
-        self.busy.discard(branch_id)
+        self.busy.pop(branch_id, None)
         self.turns.pop(branch_id, None)
 
     def start(self, turn: Turn) -> None:
@@ -155,6 +141,8 @@ async def admit(
         fork_message_id=branch.fork_message_id,
         is_main=is_main(branch),
         workspace_context=workspace.shared_context,
+        contracts=await prompt_context(db, workspace.id),
+        alerts=await alert_summary(db, branch),
         names=await display_names(db, prompt_messages),
     )
     route = await authorize(
@@ -177,63 +165,28 @@ async def admit(
         message = await append_message(db, branch, role="user", content=content, author_id=user.id)
         user_message_id = message.id
     await db.commit()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    call = ModelCall(
+        route,
+        LLMRequest(plan=plan, max_output_tokens=route.max_output_tokens, cache_key=str(branch.id)),
+        on_text=lambda text: queue.put_nowait(sse("token", {"text": text})),
+    )
     return Turn(
         turn_id=turn_id,
         user_id=user.id,
         branch=branch,
         user_message_id=user_message_id,
-        route=route,
-        plan=plan,
+        call=call,
         ancestry=ancestry,
         idempotent=idempotent,
+        queue=queue,
     )
-
-
-async def _consume(turn: Turn) -> None:
-    request = LLMRequest(
-        plan=turn.plan,
-        max_output_tokens=turn.route.max_output_tokens,
-        cache_key=str(turn.branch.id),
-    )
-    async for event in router.stream(turn.route.candidates, request):
-        match event:
-            case router.Selected(candidate=candidate):
-                turn.candidate, turn.usage = candidate, Usage()
-            case TextDelta(text=text):
-                turn.text.append(text)
-                turn.emit("token", {"text": text})
-            case UsageUpdate(usage=usage):
-                turn.usage = usage
-            case Finished(reason=reason):
-                turn.finish = reason
 
 
 async def run_turn(turn: Turn) -> None:
-    aborted, error = False, None
-    work = asyncio.create_task(_consume(turn))
-    stopper = asyncio.create_task(turn.stop.wait())
     try:
-        await asyncio.wait(
-            {work, stopper}, timeout=get_settings().stream_max_seconds, return_when=asyncio.FIRST_COMPLETED
-        )
-        if not work.done():
-            aborted = turn.stop.is_set()
-            if not aborted:
-                error = ProviderError("REPLY_TIMEOUT", "The reply took too long and was cut off", status=504)
-            work.cancel()  # raises inside the httpx stream, which closes the upstream connection
-        result = (await asyncio.gather(work, return_exceptions=True))[0]
-        if isinstance(result, ProviderError):
-            error = result
-        elif isinstance(result, Exception):
-            logger.error("model call failed", exc_info=result)
-            error = ProviderError("INTERNAL", "Something went wrong while generating the reply", status=500)
-        if not aborted and error is None and not "".join(turn.text).strip():
-            error = (
-                ProviderError("REPLY_REFUSED", "The model declined to answer this message", status=422)
-                if turn.finish == "refusal"
-                else ProviderError("EMPTY_REPLY", "The model returned an empty reply. Try again.")
-            )
-        await finalize(turn, aborted=aborted, error=error)
+        await turn.call.run()
+        await finalize(turn)
     except Exception:
         # The reaper releases the reservation, so credits are safe even if the database is down.
         logger.exception("could not finalize turn")
@@ -241,59 +194,17 @@ async def run_turn(turn: Turn) -> None:
             "error", {"code": "INTERNAL", "message": "The reply could not be saved. Reload the thread."}
         )
     finally:
-        stopper.cancel()
         registry.release(turn.branch.id)
         turn.queue.put_nowait(SENTINEL)
 
 
-def measured_usage(turn: Turn, *, interrupted: bool) -> Usage:
-    """Reported usage. Providers send final counts at the end, so an interrupted reply is estimated."""
-    text = "".join(turn.text)
-    usage = turn.usage
-    if not text and not interrupted:
-        return usage
-    seen_input = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-    if not text and not seen_input:
-        return usage
-    output_floor = estimate_tokens(text) if text else 0
-    if seen_input and (usage.output_tokens >= output_floor or not interrupted) and usage.output_tokens:
-        return usage
-    return Usage(
-        usage.input_tokens if seen_input else plan_tokens(turn.plan),
-        usage.cache_read_tokens,
-        usage.cache_write_tokens,
-        max(usage.output_tokens, output_floor),
-        estimated=True,
-    )
-
-
-async def finalize(turn: Turn, *, aborted: bool, error: ProviderError | None) -> None:
-    content = "".join(turn.text)
-    usage = measured_usage(turn, interrupted=aborted or error is not None)
-    candidate = turn.candidate or turn.route.candidates[0]
-    cost = candidate.spec.cost_micro_usd(usage)
-    meta: dict[str, Any] = {
-        "provider": candidate.spec.provider,
-        "model": candidate.spec.name,
-        **usage.as_dict(),
-        "cost_micro_usd": cost,
-        "billing_mode_used": turn.route.billing_mode,
-        "is_demo_free_tier": turn.route.is_demo_free_tier,
-        "requested_by": str(turn.user_id),
-        "aborted": aborted,
-        "finish_reason": "error" if error else turn.finish,
-    }
-    if candidate.adapter == "mock":
-        meta["simulated"] = True
-    if turn.route.downgraded:
-        meta["downgraded"] = True
-    if reason := cache_cold_reason(turn.ancestry, candidate.spec.provider, candidate.spec.name):
-        meta["cache_cold_reason"] = reason
-
+async def finalize(turn: Turn) -> None:
+    content, aborted, error = turn.call.text, turn.call.aborted, turn.call.error
+    usage, cost, meta = turn.call.outcome(turn.ancestry, turn.user_id)
     message_id = uuid7()
     # Keep a stopped reply even when it is empty: the thread should show that someone stopped it.
     keep = bool(content) or aborted
-    reservation, warnings = turn.route.reservation, []
+    reservation, warnings = turn.call.route.reservation, []
     async with session_scope() as db:
         if reservation:
             _, _, branch = await ledger.lock_accounts(db, reservation)
