@@ -273,7 +273,7 @@ async def revert(
     )
     mr.status, mr.reverted_version = "reverted", target.version
     if source.status == "merged":
-        source.status = "draft"  # so the team can fix it and propose it again
+        source.status = "active"  # so the team can fix it and propose it again
     record_audit(
         db,
         workspace_id=mr.workspace_id,

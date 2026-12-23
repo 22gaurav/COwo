@@ -122,7 +122,7 @@ async def fork(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    parent, _ = await require_branch(db, parent_id, user.id, "editor")
+    parent, member = await require_branch(db, parent_id, user.id, "editor")
     if parent.workspace_id != workspace_id:
         raise forbidden()
     idempotent = Idempotent(
@@ -140,6 +140,8 @@ async def fork(
         actor_id=user.id,
         title=body.title,
         visibility=body.visibility,
+        domain_role=body.domain_role or member.domain_role,
+        owned_paths=body.owned_paths,
         from_message_id=body.from_message_id,
         model_provider=body.model_provider,
         model_name=body.model_name,
@@ -174,11 +176,20 @@ async def patch_branch(
     is_admin, is_owner = has_role(member, "admin"), branch.owner_id == user.id
     if "branch_cap_micro_usd" in changes and not is_admin:
         raise forbidden("Only an admin can change a thread budget")
-    if {"title", "status", "assigned_to_user_id"} & changes.keys() and not (is_admin or is_owner):
+    if {"title", "status", "assigned_to_user_id", "domain_role", "owned_paths"} & changes.keys() and not (
+        is_admin or is_owner
+    ):
         raise forbidden("Only the branch owner or an admin can change this")
-    if is_main(branch) and {"title", "status", "visibility", "assigned_to_user_id"} & changes.keys():
-        raise AppError(409, "MAIN_IS_FIXED", "main cannot be renamed, assigned, archived or made private")
-    if body.status == "draft" and branch.status == "archived":
+    if is_main(branch) and (
+        {"title", "status", "visibility", "assigned_to_user_id", "domain_role", "owned_paths"}
+        & changes.keys()
+    ):
+        raise AppError(
+            409,
+            "MAIN_IS_FIXED",
+            "main cannot be renamed, assigned, archived, made private or given to a team",
+        )
+    if body.status == "active" and branch.status == "archived":
         await ensure_branch_slot(db, branch.workspace_id)  # locks the subscription before the branch
 
     branch = await lock_branch(db, branch_id)
@@ -186,6 +197,10 @@ async def patch_branch(
         raise forbidden("This branch is private")
     if body.title is not None:
         branch.title = body.title
+    if body.domain_role is not None:
+        branch.domain_role = body.domain_role
+    if body.owned_paths is not None:
+        branch.owned_paths = body.owned_paths
     if body.model_provider is not None or body.model_name is not None:
         require_writable(branch)
         validate_choice(body.model_provider or "", body.model_name or "")
@@ -199,7 +214,7 @@ async def patch_branch(
                 "VISIBILITY_CONFIRMATION_REQUIRED",
                 "Sharing this branch shows its full history to the whole team. Confirm to continue.",
             )
-        if body.visibility == "private" and (branch.status != "draft" or branch.assigned_to_user_id):
+        if body.visibility == "private" and (branch.status != "active" or branch.assigned_to_user_id):
             raise AppError(
                 409, "BRANCH_IN_USE", "Close its merge request and unassign it before making it private"
             )
@@ -211,7 +226,7 @@ async def patch_branch(
     if "branch_cap_micro_usd" in changes:
         branch.branch_cap_micro_usd = body.branch_cap_micro_usd
     if body.status is not None and body.status != branch.status:
-        if {body.status, branch.status} != {"draft", "archived"}:
+        if {body.status, branch.status} != {"active", "archived"}:
             raise AppError(409, "BRANCH_IN_USE", "Reject or merge the open merge request first")
         branch.status = body.status
     record_audit(

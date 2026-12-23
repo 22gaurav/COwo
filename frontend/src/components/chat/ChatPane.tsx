@@ -47,7 +47,7 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
   const unanswered = last?.role === "user" && !live && !branch.is_streaming && canWrite;
   const freeTier = billing.billing_mode === "workspace_subscription" && billing.platform_inference === "free_chain";
   const simulated = billing.billing_mode === "workspace_subscription" && billing.platform_inference === "mock";
-  const canPropose = canWrite && !branch.is_main && branch.status === "draft" && (branch.owner_id === me.id || branch.assigned_to_user_id === me.id || isAdmin);
+  const canPropose = canWrite && !branch.is_main && branch.status === "active" && (branch.owner_id === me.id || branch.assigned_to_user_id === me.id || isAdmin);
 
   return (
     <section aria-label={`Conversation on ${branch.title}`} className="flex h-full min-w-0 flex-col">
@@ -228,7 +228,7 @@ function BranchControls() {
               </select>
               {isPrivate && <span className="mt-1 block text-muted">Share the branch before assigning it.</span>}
             </label>
-            {mine && branch.status === "draft" && (isPrivate ? (
+            {mine && branch.status === "active" && (isPrivate ? (
               confirmShare ? (
                 <div className="space-y-2 text-sm">
                   <p>Everyone in the workspace will see this branch and its full history.</p>
@@ -239,8 +239,8 @@ function BranchControls() {
                 </div>
               ) : <Button small onClick={() => setConfirmShare(true)}>Share with the team</Button>
             ) : <Button small disabled={busy || branch.assigned_to_user_id !== null} onClick={() => void patch({ visibility: "private" })}>Make private</Button>)}
-            {branch.status === "draft" && <Button small disabled={busy} onClick={() => void patch({ status: "archived" })}>Archive</Button>}
-            {branch.status === "archived" && <Button small disabled={busy} onClick={() => void patch({ status: "draft" })}>Reopen</Button>}
+            {branch.status === "active" && <Button small disabled={busy} onClick={() => void patch({ status: "archived" })}>Archive</Button>}
+            {branch.status === "archived" && <Button small disabled={busy} onClick={() => void patch({ status: "active" })}>Reopen</Button>}
             {error && <Notice tone="danger">{error}</Notice>}
           </div>
         </details>

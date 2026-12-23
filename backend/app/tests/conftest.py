@@ -15,6 +15,7 @@ os.environ.update(
     ADMIN_API_SECRET="test-admin-secret",
     LLM_PROVIDER="mock",
     MOCK_TOKEN_DELAY_MS="0",
+    MOCK_STEP_DELAY_MS="0",
     SENTRY_DSN="",
     KEY_VAULT_MASTER_KEY=base64.b64encode(b"k" * 32).decode(),
     KEY_VAULT_KEY_VERSION="1",
@@ -115,13 +116,20 @@ async def users(server: str) -> AsyncIterator[SimpleNamespace]:
 
 @pytest.fixture
 async def ws(users: SimpleNamespace) -> SimpleNamespace:
-    """A fresh workspace owned by Alice, with Bob and Priya as editors and Sam as viewer."""
+    """A fresh workspace owned by Alice, with the same roles and teams as the demo."""
     detail = await users.alice.post("/workspaces", {"name": "Test"}, 201)
     workspace = detail["workspace"]
-    for name, role in (("bob", "editor"), ("priya", "editor"), ("sam", "viewer")):
+    await users.alice.patch(
+        f"/workspaces/{workspace['id']}/members/{users.alice.id}", {"domain_role": "frontend"}
+    )
+    for name, role, domain in (
+        ("bob", "editor", "backend"),
+        ("priya", "editor", "security"),
+        ("sam", "viewer", "general"),
+    ):
         await users.alice.post(
             f"/workspaces/{workspace['id']}/members/invite",
-            {"email": f"{name}@demo.local", "role": role},
+            {"email": f"{name}@demo.local", "role": role, "domain_role": domain},
             201,
         )
     return SimpleNamespace(

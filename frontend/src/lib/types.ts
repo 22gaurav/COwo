@@ -46,7 +46,7 @@ export interface Branch {
   owner_id: string;
   assigned_to_user_id: string | null;
   visibility: "private" | "team";
-  status: "draft" | "open_pr" | "merged" | "archived";
+  status: "active" | "open_pr" | "merged" | "archived";
   model_provider: string;
   model_name: string;
   branch_cap_micro_usd: number | null;

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr = SecretStr("")
     openrouter_api_key: SecretStr = SecretStr("")
     mock_token_delay_ms: int = 15
+    # Pause before each mock agent step, long enough to pause, steer or hand off by hand.
+    mock_step_delay_ms: int = 400
     llm_connect_timeout_seconds: float = 5.0
     llm_read_timeout_seconds: float = 60.0
     llm_max_retries: int = 2

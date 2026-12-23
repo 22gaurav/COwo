@@ -91,7 +91,7 @@ async def ensure_branch_slot(db: AsyncSession, workspace_id: uuid.UUID) -> None:
             Branch.workspace_id == workspace_id,
             Branch.parent_branch_id.is_not(None),
             Branch.deleted_at.is_(None),
-            Branch.status.in_(("draft", "open_pr")),
+            Branch.status.in_(("active", "open_pr")),
         )
     )
     if (active or 0) >= sub.max_active_branches:
@@ -109,6 +109,8 @@ async def fork_branch(
     actor_id: uuid.UUID,
     title: str,
     visibility: str,
+    domain_role: str = "general",
+    owned_paths: list[str] | None = None,
     from_message_id: uuid.UUID | None = None,
     model_provider: str | None = None,
     model_name: str | None = None,
@@ -132,6 +134,8 @@ async def fork_branch(
         id=uuid7(),
         workspace_id=parent.workspace_id,
         title=title,
+        domain_role=domain_role,
+        owned_paths=owned_paths or [],
         parent_branch_id=parent.id,
         fork_message_id=fork_point,
         head_message_id=fork_point,

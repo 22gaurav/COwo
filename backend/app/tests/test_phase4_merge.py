@@ -453,7 +453,7 @@ async def test_opening_rules(users, ws):
     assert (await users.bob.post(path, {}, 409))["error"]["code"] == "ALREADY_OPEN"
     await analyzed(users.bob, first["id"])
     await users.bob.post(f"/merge-requests/{first['id']}/reject")
-    assert (await users.bob.get(f"/branches/{empty['id']}"))["status"] == "draft"
+    assert (await users.bob.get(f"/branches/{empty['id']}"))["status"] == "active"
     await users.bob.post(path, {}, 201)
     await users.alice.post(f"/branches/{ws.main}/merge-requests", {}, 409)
 

@@ -12,8 +12,8 @@ from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.scrub import configure_logging
 from app.core.telemetry import init_sentry
-from app.db.seed import seed_dev_data
 from app.db.session import dispose_engine, session_scope
+from app.seeds.dev import seed_dev_data
 from app.services.chat import registry
 from app.services.llm_router.http import close_client
 from app.services.merge.analysis import recover_interrupted_analyses

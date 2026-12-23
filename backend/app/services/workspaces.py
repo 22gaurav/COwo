@@ -11,7 +11,7 @@ from app.services.audit import record_audit
 from app.services.billing.provider import get_billing_provider, lock_subscription
 
 
-async def create_workspace(db: AsyncSession, owner: User, name: str) -> Workspace:
+async def create_workspace(db: AsyncSession, owner: User, name: str, domain: str = "general") -> Workspace:
     """Workspace, main branch, owner membership and subscription in one transaction (caller commits)."""
     # Serialise per user so parallel requests cannot exceed the workspace limit.
     await db.execute(select(User.id).where(User.id == owner.id).with_for_update())
@@ -41,7 +41,7 @@ async def create_workspace(db: AsyncSession, owner: User, name: str) -> Workspac
         model_name=workspace.default_model,
     )
     db.add(main)
-    db.add(WorkspaceMember(workspace_id=workspace.id, user_id=owner.id, role="owner"))
+    db.add(WorkspaceMember(workspace_id=workspace.id, user_id=owner.id, role="owner", domain_role=domain))
     await get_billing_provider().create_subscription(db, workspace.id, owner.id)
     await db.flush()
     workspace.main_branch_id = main.id
@@ -58,7 +58,12 @@ async def create_workspace(db: AsyncSession, owner: User, name: str) -> Workspac
 
 
 async def add_member(
-    db: AsyncSession, workspace_id: uuid.UUID, email: str, display_name: str | None, role: str
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    email: str,
+    display_name: str | None,
+    role: str,
+    domain_role: str = "general",
 ) -> WorkspaceMember:
     """Adds or re-activates a member. The subscription lock makes the seat limit race-free."""
     sub = await lock_subscription(db, workspace_id)
@@ -83,9 +88,11 @@ async def add_member(
     if (seats or 0) >= sub.max_seats:
         raise AppError(409, "SEAT_LIMIT_REACHED", f"This plan has {sub.max_seats} seats")
     if member:
-        member.status, member.role = "active", role
+        member.status, member.role, member.domain_role = "active", role, domain_role
     else:
-        member = WorkspaceMember(workspace_id=workspace_id, user_id=user.id, role=role)
+        member = WorkspaceMember(
+            workspace_id=workspace_id, user_id=user.id, role=role, domain_role=domain_role
+        )
         db.add(member)
     await db.flush()
     return member

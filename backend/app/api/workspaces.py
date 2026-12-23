@@ -38,6 +38,7 @@ def member_out(member: WorkspaceMember, user: User) -> MemberOut:
         email=user.email,
         display_name=user.display_name,
         role=member.role,  # type: ignore[arg-type]
+        domain_role=member.domain_role,  # type: ignore[arg-type]
         status=member.status,
         member_monthly_cap_micro_usd=member.member_monthly_cap_micro_usd,
         joined_at=member.joined_at,
@@ -170,7 +171,7 @@ async def invite(
     actor = await require_member(db, workspace_id, user.id, "admin")
     if body.role == "admin" and actor.role != "owner":
         raise forbidden("Only an owner can add an admin")
-    member = await add_member(db, workspace_id, body.email, body.display_name, body.role)
+    member = await add_member(db, workspace_id, body.email, body.display_name, body.role, body.domain_role)
     record_audit(
         db,
         workspace_id=workspace_id,
@@ -178,7 +179,7 @@ async def invite(
         action="member.invited",
         target_type="user",
         target_id=member.user_id,
-        payload={"role": body.role},
+        payload={"role": body.role, "domain_role": body.domain_role},
     )
     await db.commit()
     await db.refresh(member)
@@ -206,6 +207,8 @@ async def patch_member(
         if member.role == "owner":
             await _ensure_not_last_owner(db, workspace_id)
         member.role = body.role
+    if body.domain_role is not None:
+        member.domain_role = body.domain_role
     if "member_monthly_cap_micro_usd" in changes:
         member.member_monthly_cap_micro_usd = body.member_monthly_cap_micro_usd
     record_audit(

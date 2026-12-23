@@ -28,7 +28,7 @@ export function Sidebar() {
   const [showClosed, setShowClosed] = useState(false);
   const closed = branches.filter((b) => b.status === "merged" || b.status === "archived");
   const rows = useMemo(
-    () => arrange(showClosed ? branches : branches.filter((b) => b.status === "draft" || b.status === "open_pr" || b.id === selected.id)),
+    () => arrange(showClosed ? branches : branches.filter((b) => b.status === "active" || b.status === "open_pr" || b.id === selected.id)),
     [branches, showClosed, selected.id],
   );
   const main = branches.find((b) => b.is_main)!;
@@ -58,7 +58,7 @@ export function Sidebar() {
 function Row({ branch, depth }: { branch: Branch; depth: number }) {
   const { selected, open, nameOf } = useWs();
   const active = branch.id === selected.id;
-  const isOpen = branch.status === "draft" || branch.status === "open_pr";
+  const isOpen = branch.status === "active" || branch.status === "open_pr";
   return (
     <li style={{ paddingLeft: Math.min(depth, 5) * 14 }}>
       <button

@@ -55,6 +55,7 @@ class CreditLedger(Base):
     workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id"))
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     branch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("branches.id"))
+    run_step_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("run_steps.id"))
     message_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("messages.id"))
     idempotency_key: Mapped[str] = mapped_column(String(300))
     entry_type: Mapped[str] = mapped_column(String(16))

@@ -9,6 +9,7 @@ Email = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
 ]
 Role = Literal["owner", "admin", "editor", "viewer"]
+DomainRole = Literal["frontend", "backend", "security", "infra", "general"]
 BillingMode = Literal["workspace_subscription", "workspace_byok", "user_byok"]
 Cap = Annotated[int, Field(ge=0, le=10**15)]
 
@@ -37,6 +38,7 @@ class WorkspacePatch(In):
     default_provider: str | None = None
     default_model: str | None = None
     allow_editor_merge_approve: bool | None = None
+    enforce_path_ownership: bool | None = None
 
 
 class WorkspaceOut(Out):
@@ -49,6 +51,7 @@ class WorkspaceOut(Out):
     default_model: str
     allow_downgrade_on_low_credits: bool
     allow_editor_merge_approve: bool
+    enforce_path_ownership: bool
     shared_context: str
     created_at: datetime
 
@@ -58,6 +61,7 @@ class MemberOut(BaseModel):
     email: str
     display_name: str
     role: Role
+    domain_role: DomainRole
     status: str
     member_monthly_cap_micro_usd: int | None
     joined_at: datetime
@@ -73,10 +77,12 @@ class MemberInvite(In):
     email: Email
     display_name: Name | None = None
     role: Literal["admin", "editor", "viewer"] = "editor"
+    domain_role: DomainRole = "general"
 
 
 class MemberPatch(In):
     role: Role | None = None
+    domain_role: DomainRole | None = None
     member_monthly_cap_micro_usd: Cap | None = None
 
 

@@ -300,7 +300,7 @@ async def reject_merge_request(
     if mr.status not in MR_OPEN_STATUSES:
         raise AppError(409, "NOT_OPEN", f"This merge request is {mr.status}")
     source = await lock_branch(db, mr.source_branch_id)
-    mr.status, mr.reviewer_id, source.status = "rejected", user.id, "draft"
+    mr.status, mr.reviewer_id, source.status = "rejected", user.id, "active"
     record_audit(
         db,
         workspace_id=mr.workspace_id,

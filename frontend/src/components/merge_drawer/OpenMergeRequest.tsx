@@ -33,7 +33,7 @@ export function OpenMergeRequest() {
     return () => { current = false; };
   }, [api, branch.id, branch.head_message_id]);
 
-  if (branch.status !== "draft") return <p className="text-muted">This branch is {branch.status}.</p>;
+  if (branch.status !== "active") return <p className="text-muted">This branch is {branch.status}.</p>;
   if (!canEdit || !(branch.owner_id === me.id || branch.assigned_to_user_id === me.id || isAdmin)) {
     return <p className="text-muted">Only the branch owner, its assignee or an admin can open a merge request.</p>;
   }
