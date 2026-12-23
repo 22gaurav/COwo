@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Optional: run COwo on an Azure for Students subscription. Default HTTPS addresses, no custom domain.
 #
+#   infra/azure_deploy.sh regions  show which regions your subscription allows
 #   infra/azure_deploy.sh up       create or update everything
 #   infra/azure_deploy.sh stop     stop Postgres after a demo
 #   infra/azure_deploy.sh start    start Postgres before a demo
@@ -8,7 +9,7 @@
 #
 # Needs: az (signed in with `az login`), node 20+, python3. Settings come from the environment:
 #   IMAGE                              public backend image, e.g. ghcr.io/<you>/cowo-backend:latest
-#   CLERK_JWKS_URL, CLERK_ISSUER, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+#   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY  from Clerk's API keys page
 #   LLM_PROVIDER=mock|free_chain, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY   (optional)
 #   LOCATION, SWA_LOCATION, RESOURCE_GROUP                                           (optional)
 set -euo pipefail
@@ -45,7 +46,11 @@ PY
 }
 
 up() {
-  need IMAGE; need CLERK_JWKS_URL; need CLERK_ISSUER; need NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+  need IMAGE; need NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+  local clerk
+  clerk="$(python3 "$ROOT/scripts/setup_clerk.py" --print "$NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY")"
+  CLERK_ISSUER="$(sed -n 's/^CLERK_ISSUER=//p' <<<"$clerk")"
+  CLERK_JWKS_URL="$(sed -n 's/^CLERK_JWKS_URL=//p' <<<"$clerk")"
   echo "Subscription: $(az account show --query name -o tsv)"
   echo "Creates in '$GROUP' ($LOCATION): PostgreSQL B1MS with 32 GB, one Container App (0 to 1 replicas), one free Static Web App."
   confirm "These use your student credit once the free allowances run out."
@@ -124,7 +129,24 @@ up() {
   echo "After the demo, run: infra/azure_deploy.sh stop"
 }
 
+# Student subscriptions may only use a few regions, and the list differs from person to person.
+regions() {
+  local found region
+  found="$(az policy assignment list -o tsv --query "[].parameters.[listOfAllowedLocations.value, allowedLocations.value][][]")"
+  if [ -z "$found" ]; then
+    echo "No region limit found. On a new subscription it can take a day or two to appear."
+    return
+  fi
+  for region in $found; do
+    case "$region" in
+      westus2 | centralus | eastus2 | westeurope | eastasia) echo "$region (also works for SWA_LOCATION)" ;;
+      *) echo "$region" ;;
+    esac
+  done
+}
+
 case "${1:-}" in
+  regions) regions ;;
   up) up ;;
   stop | start)
     load_state
@@ -136,5 +158,5 @@ case "${1:-}" in
     confirm "This permanently deletes resource group '$GROUP' with its database and all conversations."
     az group delete -n "$GROUP" --yes
     ;;
-  *) sed -n '2,14p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

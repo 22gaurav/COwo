@@ -111,8 +111,10 @@ The password-free sign-in only works with `ENV=local`; the server refuses to sta
    ```json
    { "email": "{{user.primary_email_address}}", "email_verified": "{{user.email_verified}}", "name": "{{user.full_name}}" }
    ```
-3. Set `DEV_AUTH_BYPASS=false`, `CLERK_ENABLED=true`, `CLERK_ISSUER=https://<your-app>.clerk.accounts.dev`,
-   `CLERK_JWKS_URL=<issuer>/.well-known/jwks.json` and `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, then rebuild.
+3. Copy the publishable key from Clerk's **API keys** page and run
+   `python3 scripts/setup_clerk.py pk_test_...`, then `docker compose up --build`. The secret key is not needed.
+
+`python3 scripts/setup_clerk.py --off` brings the demo people back.
 
 ## Put it on Azure for Students
 
@@ -124,10 +126,12 @@ first.
    ```bash
    az login
    export IMAGE=ghcr.io/<you>/cowo-backend:latest
-   export CLERK_JWKS_URL=... CLERK_ISSUER=... NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=...
+   export NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+   infra/azure_deploy.sh regions                   # then pick from this list:
+   export LOCATION=... SWA_LOCATION=...
    infra/azure_deploy.sh up
    ```
-   If Azure refuses the region, set `LOCATION` to one your subscription allows.
+   The script asks before it creates anything.
 
 The script creates a B1MS Postgres server, one Container App that scales to zero, and a free Static Web App, all on
 default Azure HTTPS addresses. It writes generated secrets to `.azure.env`. Back that file up: without it, saved API keys
