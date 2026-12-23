@@ -43,7 +43,11 @@ def main(args: list[str]) -> None:
     if len(args) != 1:
         sys.exit(__doc__)
     if args[0] == "--off":
-        values = {"DEV_AUTH_BYPASS": "true", "CLERK_ENABLED": "false", "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY": ""}
+        values = {
+            "DEV_AUTH_BYPASS": "true",
+            "CLERK_ENABLED": "false",
+            "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY": "",
+        }
     else:
         values = {"DEV_AUTH_BYPASS": "false", "CLERK_ENABLED": "true", **clerk_settings(args[0])}
     if not ENV.exists():
