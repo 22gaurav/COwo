@@ -12,6 +12,7 @@ from app.api import (
     billing,
     branches,
     contracts,
+    demo,
     health,
     integrations,
     merges,
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
         merges,
         billing,
         integrations,
+        demo,
         ws,
     ):
         api.include_router(module.router)

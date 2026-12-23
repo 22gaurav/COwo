@@ -6,9 +6,9 @@ import { createApi, type Api } from "./api";
 
 const CLERK_KEY = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || "";
 export const DEV_USERS = [
-  { email: "alice@demo.local", name: "Alice", role: "owner" },
-  { email: "bob@demo.local", name: "Bob", role: "editor" },
-  { email: "priya@demo.local", name: "Priya", role: "editor" },
+  { email: "alice@demo.local", name: "Alice", role: "owner, frontend" },
+  { email: "bob@demo.local", name: "Bob", role: "editor, backend" },
+  { email: "priya@demo.local", name: "Priya", role: "admin, security" },
   { email: "sam@demo.local", name: "Sam", role: "viewer" },
 ];
 

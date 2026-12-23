@@ -11,6 +11,7 @@ export const STATUS: Record<MergeRequestDetail["status"], { label: string; tone:
   analyzing: { label: "checking", tone: "info" },
   ready: { label: "ready", tone: "accent" },
   conflicted: { label: "needs a decision", tone: "danger" },
+  blocked_by_drift: { label: "blocked by drift", tone: "danger" },
   merged: { label: "merged", tone: "accent" },
   rejected: { label: "closed", tone: "neutral" },
   reverted: { label: "reverted", tone: "neutral" },
@@ -21,7 +22,7 @@ const SEVERITY: Classification[] = ["CONTRADICTION", "AMBIGUITY", "EXTENSION", "
 type Choice = "supersede" | "keep_existing";
 
 export function MergeRequestView({ id }: { id: string }) {
-  const { api, me, canEdit, selected, mergeRequests, branches, refresh, notify, open, nameOf } = useWs();
+  const { api, me, canEdit, selected, alerts, showDrawer, mergeRequests, branches, refresh, notify, open, nameOf } = useWs();
   const [mr, setMr] = useState<MergeRequestDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -44,7 +45,7 @@ export function MergeRequestView({ id }: { id: string }) {
         await work();
       } catch (problem) {
         // Someone else merged first: is_stale turns on and offers the re-check.
-        if (problem instanceof ApiError && problem.code.startsWith("STALE_")) return;
+        if (problem instanceof ApiError && ["STALE_TARGET_VERSION", "STALE_SOURCE_HEAD"].includes(problem.code)) return;
         throw problem;
       } finally {
         await Promise.all([load(), refresh()]);
@@ -56,9 +57,11 @@ export function MergeRequestView({ id }: { id: string }) {
   const report = mr.conflict_report;
   const items = [...(report?.items ?? [])].sort((a, b) => SEVERITY.indexOf(a.classification) - SEVERITY.indexOf(b.classification));
   const contradictions = [...new Set(items.filter((i) => i.classification === "CONTRADICTION").map((i) => i.decision_id!))];
-  const openForReview = mr.status === "ready" || mr.status === "conflicted";
+  const openForReview = mr.status === "ready" || mr.status === "conflicted" || mr.status === "blocked_by_drift";
+  const drift = mr.status === "blocked_by_drift";
+  const blockers = alerts.filter((a) => a.source_branch_id === mr.source_branch_id && a.severity === "blocker");
   const needsSummary = mr.mode === "squash" && !mr.squash_summary;
-  const blocked = contradictions.some((d) => !choices[d]) || (report?.manual_review && !reviewed) || (needsSummary && !summary.trim());
+  const blocked = drift || contradictions.some((d) => !choices[d]) || (report?.manual_review && !reviewed) || (needsSummary && !summary.trim());
   const canClose = mr.can_approve || mr.author_id === me.id || selected.owner_id === me.id;
 
   const recheck = () => act(async () => { setChoices({}); setReviewed(false); await api.recheck(mr.id); });
@@ -89,7 +92,7 @@ export function MergeRequestView({ id }: { id: string }) {
         </p>
       </header>
 
-      {mr.status === "analyzing" && <Notice tone="info">Reading the branch and checking it against the team&apos;s decisions…</Notice>}
+      {mr.status === "analyzing" && <Notice tone="info">Reading the branch and checking it against main&apos;s contracts, security rules and decisions…</Notice>}
       {openForReview && mr.is_stale && (
         <Notice tone="warn">
           <p className="mb-2">This check is out of date, because main or the branch changed after it ran.</p>
@@ -97,6 +100,30 @@ export function MergeRequestView({ id }: { id: string }) {
         </Notice>
       )}
 
+      {openForReview && drift && (
+        <Notice tone="danger">
+          <p className="font-medium">Merging is blocked until this drift is fixed or overridden:</p>
+          <ul className="my-1 list-disc pl-5">{blockers.map((a) => <li key={a.id} className="break-words">{a.message}</li>)}</ul>
+          <Button small onClick={() => showDrawer("drift")}>Open Drift Alerts</Button>
+        </Notice>
+      )}
+
+      {mr.status !== "analyzing" && mr.proposed_contract_changes.length > 0 && (
+        <div>
+          <h3 className="mb-1 font-medium">Contract changes on main</h3>
+          <ul className="space-y-1.5">
+            {mr.proposed_contract_changes.map((c) => (
+              <li key={c.contract_type + c.contract_key} className="rounded-lg border border-line px-3 py-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 font-mono break-all">{c.contract_key}</span>
+                  <Badge tone={c.action === "remove" ? "danger" : "info"}>{{ add: "new", change: "changed", remove: "removed" }[c.action]}</Badge>
+                </div>
+                {c.changes.map((change) => <p key={change.text} className={`break-words ${change.breaking ? "text-danger" : "text-muted"}`}>{change.text}</p>)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {mr.status !== "analyzing" && mr.squash_summary && <Summary mr={mr} onEvidence={(messageId) => open(mr.source_branch_id, messageId)} />}
       {mr.mode === "cherry_pick" && mr.status !== "analyzing" && (
         <div>
@@ -158,7 +185,7 @@ export function MergeRequestView({ id }: { id: string }) {
       {mr.status === "merged" && mr.can_approve && (
         confirmRevert ? (
           <div className="space-y-2">
-            <p className="text-sm">This takes the merge off main and restores the decisions it replaced. Branches already forked from it keep their history.</p>
+            <p className="text-sm">This takes the merge off main and restores the contracts and decisions it replaced. Branches already forked from it keep their history.</p>
             <div className="flex gap-2">
               <Button variant="danger" disabled={busy} onClick={() => void revert()}>Revert this merge</Button>
               <Button onClick={() => setConfirmRevert(false)}>Cancel</Button>

@@ -2,21 +2,24 @@
 
 import { useState } from "react";
 import { useAction } from "@/hooks/useAction";
-import type { Branch } from "@/lib/types";
+import { DOMAINS, splitPaths } from "@/lib/domains";
+import type { Branch, DomainRole } from "@/lib/types";
 import { Button, Dialog, Field, inputClass, Notice } from "../ui";
 import { useWs } from "../WorkspaceContext";
 
 export function ForkDialog({ parent, messageId, onClose }: { parent: Branch; messageId?: string; onClose: () => void }) {
-  const { api, detail, refresh, open } = useWs();
+  const { api, me, detail, refresh, open } = useWs();
   const [title, setTitle] = useState("");
-  const [visibility, setVisibility] = useState<"private" | "team">("private");
+  const [visibility, setVisibility] = useState<"private" | "team">(parent.visibility);
+  const [team, setTeam] = useState<DomainRole>(detail.members.find((m) => m.user_id === me.id)?.domain_role ?? "general");
+  const [paths, setPaths] = useState("");
   const { busy, error, run } = useAction();
   const parentPrivate = parent.visibility === "private";
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     await run(async () => {
-      const branch = await api.fork(detail.workspace.id, parent.id, { title: title.trim(), visibility, from_message_id: messageId });
+      const branch = await api.fork(detail.workspace.id, parent.id, { title: title.trim(), visibility, domain_role: team, owned_paths: splitPaths(paths), from_message_id: messageId });
       await refresh();
       onClose();
       open(branch.id);
@@ -32,9 +35,19 @@ export function ForkDialog({ parent, messageId, onClose }: { parent: Branch; mes
         <Field label="Name">
           <input autoFocus required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} className={inputClass} placeholder="Try usage-based pricing" />
         </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Team">
+            <select value={team} onChange={(e) => setTeam(e.target.value as DomainRole)} className={inputClass}>
+              {DOMAINS.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Owned paths (optional)" hint="Separate with commas.">
+            <input value={paths} onChange={(e) => setPaths(e.target.value)} placeholder="frontend/**" className={inputClass} />
+          </Field>
+        </div>
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">Who can see it</legend>
-          {([["private", "Only you", "You can share it later, or by opening a merge request."], ["team", "The whole team", "Teammates can read it and join in."]] as const).map(
+          {([["team", "The whole team", "Teammates can watch, steer and join in."], ["private", "Only you", "A scratchpad. You can share it later, or by opening a merge request."]] as const).map(
             ([value, label, hint]) => (
               <label key={value} className="flex gap-2">
                 <input

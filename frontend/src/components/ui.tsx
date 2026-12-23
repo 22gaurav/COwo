@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { domain } from "@/lib/domains";
 import { initials } from "@/lib/format";
+import type { DomainRole } from "@/lib/types";
 
 const VARIANTS = {
   primary: "bg-accent text-on-accent hover:opacity-90",
@@ -38,6 +40,11 @@ export function Badge({ tone = "neutral", title, children }: { tone?: Tone; titl
       {children}
     </span>
   );
+}
+
+export function DomainChip({ id }: { id: DomainRole }) {
+  const { name, short } = domain(id);
+  return <Badge title={`${name} team`}>{short}</Badge>;
 }
 
 export function Notice({ tone, children }: { tone: Tone; children: ReactNode }) {

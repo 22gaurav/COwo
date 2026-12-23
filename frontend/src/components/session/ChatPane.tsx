@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useAction } from "@/hooks/useAction";
+import { isOpen, useRun } from "@/hooks/useRun";
 import { useThread } from "@/hooks/useThread";
-import { usd } from "@/lib/format";
-import { Badge, Button, inputClass, Meter, Notice } from "../ui";
+import { DOMAINS, splitPaths } from "@/lib/domains";
+import type { Message } from "@/lib/types";
+import { Badge, Button, DomainChip, Field, inputClass, Notice } from "../ui";
 import { useWs } from "../WorkspaceContext";
+import { Composer, SteerBox } from "./Composer";
 import { Markdown } from "./Markdown";
 import { MessageItem } from "./MessageItem";
-import { ModelPicker } from "./ModelPicker";
+import { RunBar } from "./RunBar";
+import { RunCard } from "./RunCard";
 
 const NEEDS_BILLING = new Set(["POOL_EXHAUSTED", "MEMBER_CAP_REACHED", "BRANCH_CAP_REACHED", "BYOK_KEY_MISSING", "BYOK_INVALID_KEY_401", "BYOK_OUT_OF_CREDIT"]);
 
@@ -16,6 +20,9 @@ const NEEDS_BILLING = new Set(["POOL_EXHAUSTED", "MEMBER_CAP_REACHED", "BRANCH_C
 export function ChatPane({ focus, onBilling, onReview }: { focus: string | null; onBilling: () => void; onReview: () => void }) {
   const { api, selected: branch, billing, canEdit, me, isAdmin, refresh, startFork, open, nameOf } = useWs();
   const thread = useThread(api, branch.id, refresh);
+  const session = useRun();
+  const { run } = session;
+  const driving = isOpen(run);
   const { messages, live, reload, hasOlder, loadOlder } = thread;
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -31,7 +38,7 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
   useEffect(() => {
     const box = scroller.current;
     if (box && pinned.current && !focus) box.scrollTop = box.scrollHeight;
-  }, [messages, live, focus]);
+  }, [messages, live, run, focus]);
 
   useEffect(() => {
     if (!focus || !messages) return;
@@ -44,16 +51,19 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
   const lastModel = messages?.findLast((m) => m.role === "assistant")?.metadata.model ?? null;
   const closed = branch.status === "merged" || branch.status === "archived";
   const canWrite = canEdit && !closed;
-  const unanswered = last?.role === "user" && !live && !branch.is_streaming && canWrite;
+  const unanswered = last?.role === "user" && !live && !branch.is_streaming && canWrite && !last.metadata.run_id;
   const freeTier = billing.billing_mode === "workspace_subscription" && billing.platform_inference === "free_chain";
   const simulated = billing.billing_mode === "workspace_subscription" && billing.platform_inference === "mock";
+  // The card shows the newest run where it happened: after its last message, before anything said later.
+  const cardAfter = run && messages ? messages.findLast((m) => m.metadata.run_id === run.id)?.id : undefined;
+  const inCard = (m: Message) => run !== null && m.metadata.run_id === run.id && m.metadata.step_type !== undefined;
   const canPropose = canWrite && !branch.is_main && branch.status === "active" && (branch.owner_id === me.id || branch.assigned_to_user_id === me.id || isAdmin);
 
   return (
     <section aria-label={`Conversation on ${branch.title}`} className="flex h-full min-w-0 flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2">
         <h1 className="min-w-0 truncate text-lg font-semibold">{branch.title}</h1>
-        {branch.is_main ? <Badge tone="accent">shared with the team</Badge> : <BranchControls />}
+        {branch.is_main ? <Badge tone="accent">shared with the team</Badge> : <><DomainChip id={branch.domain_role} /><BranchControls /></>}
         <span className="flex-1" />
         {canPropose && <Button small onClick={onReview} className="lg:hidden">Review and merge</Button>}
       </header>
@@ -69,6 +79,7 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
         </div>
       )}
       {!closed && branch.behind_main_by > 0 && <SyncBar busy={live !== null} onSynced={reload} />}
+      {driving && <RunBar run={run} reload={session.reload} onBilling={onBilling} />}
 
       <div
         ref={scroller}
@@ -88,12 +99,18 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
             </div>
           )}
           {messages?.map((message) => (
-            <MessageItem
-              key={message.id} message={message} author={nameOf(message.author_id)} focused={focus === message.id}
-              onFork={canEdit ? (id) => startFork(branch, id) : undefined}
-              onOpenBranch={open}
-            />
+            <Fragment key={message.id}>
+              {(focus === message.id || !inCard(message)) && (
+                <MessageItem
+                  message={message} author={nameOf(message.author_id)} focused={focus === message.id}
+                  onFork={canEdit ? (id) => startFork(branch, id) : undefined}
+                  onOpenBranch={open}
+                />
+              )}
+              {message.id === cardAfter && <RunCard run={run!} />}
+            </Fragment>
           ))}
+          {session.error && <Notice tone="danger">{session.error} <button className="underline" onClick={() => void session.reload()}>Try again</button></Notice>}
           {live && (
             <>
               {live.prompt !== null && (
@@ -108,7 +125,7 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
               </article>
             </>
           )}
-          {!live && branch.is_streaming && <p className="animate-pulse text-muted">A reply is being written for a teammate…</p>}
+          {!live && !driving && branch.is_streaming && <p className="animate-pulse text-muted">A reply is being written for a teammate…</p>}
           {thread.error && (
             <div role="alert"><Notice tone="danger">
               {thread.error.message}{" "}
@@ -124,8 +141,9 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
         </div>
       </div>
 
-      {canWrite ? (
+      {canWrite && driving ? <SteerBox run={run} reload={session.reload} /> : canWrite ? (
         <Composer
+          onRunStarted={async () => { pinned.current = true; await session.restart(); await refresh(); }}
           streaming={live !== null} blocked={branch.is_streaming && !live} lastModel={lastModel} onStop={thread.stop}
           onSend={(text) => { pinned.current = true; return thread.send(text); }}
         />
@@ -136,50 +154,6 @@ export function ChatPane({ focus, onBilling, onReview }: { focus: string | null;
         </footer>
       )}
     </section>
-  );
-}
-
-function Composer({ streaming, blocked, lastModel, onSend, onStop }: {
-  streaming: boolean; blocked: boolean; lastModel: string | null; onSend: (text: string) => Promise<boolean>; onStop: () => void;
-}) {
-  const { selected: branch, billing } = useWs();
-  const [text, setText] = useState("");
-  const cap = billing.billing_mode === "workspace_subscription" ? branch.branch_cap_micro_usd : null;
-
-  const submit = async () => {
-    const content = text.trim();
-    if (!content || streaming || blocked) return;
-    setText("");
-    // A refused message (no credit, busy branch) goes back in the box unless something new was typed.
-    if (!(await onSend(content))) setText((now) => now || content);
-  };
-
-  return (
-    <footer className="border-t border-line bg-panel px-4 py-3">
-      <form className="mx-auto max-w-3xl space-y-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <textarea
-          aria-label="Message" rows={Math.min(8, Math.max(2, text.split("\n").length))} maxLength={32_000}
-          placeholder={branch.is_main ? "Message the team thread" : `Message “${branch.title}”`}
-          value={text} onChange={(e) => setText(e.target.value)} className={`${inputClass} resize-none`}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
-          }}
-        />
-        <div className="flex items-center gap-3">
-          <ModelPicker lastModel={lastModel} />
-          {cap !== null && (
-            <span className="hidden w-40 sm:block" title="This branch's monthly budget">
-              <span className="block text-xs text-muted">{usd(branch.branch_used_micro_usd + branch.branch_reserved_micro_usd)} of {usd(cap)}</span>
-              <Meter label="Branch budget used" value={branch.branch_used_micro_usd + branch.branch_reserved_micro_usd} max={cap} />
-            </span>
-          )}
-          <span className="flex-1" />
-          {streaming
-            ? <Button onClick={onStop}>Stop generating</Button>
-            : <Button variant="primary" type="submit" disabled={!text.trim() || blocked}>Send</Button>}
-        </div>
-      </form>
-    </footer>
   );
 }
 
@@ -228,6 +202,7 @@ function BranchControls() {
               </select>
               {isPrivate && <span className="mt-1 block text-muted">Share the branch before assigning it.</span>}
             </label>
+            <Ownership key={`${branch.domain_role} ${branch.owned_paths}`} busy={busy} patch={patch} />
             {mine && branch.status === "active" && (isPrivate ? (
               confirmShare ? (
                 <div className="space-y-2 text-sm">
@@ -246,5 +221,24 @@ function BranchControls() {
         </details>
       )}
     </>
+  );
+}
+
+function Ownership({ busy, patch }: { busy: boolean; patch: (body: Record<string, unknown>) => Promise<boolean> }) {
+  const { selected: branch } = useWs();
+  const saved = branch.owned_paths.join(", ");
+  const [paths, setPaths] = useState(saved);
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); void patch({ owned_paths: splitPaths(paths) }); }}>
+      <Field label="Team">
+        <select disabled={busy} value={branch.domain_role} className={inputClass} onChange={(e) => void patch({ domain_role: e.target.value })}>
+          {DOMAINS.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Owned paths" hint="Other teams' branches cannot write here.">
+        <input value={paths} disabled={busy} onChange={(e) => setPaths(e.target.value)} placeholder="frontend/**" className={inputClass} />
+      </Field>
+      {paths !== saved && <Button small type="submit" variant="primary" disabled={busy}>Save paths</Button>}
+    </form>
   );
 }

@@ -347,18 +347,24 @@ def path_matches(pattern: str, path: str) -> bool:
     return re.fullmatch(f"{regex}(/.*)?" if "*" not in pattern else regex, path, re.IGNORECASE) is not None
 
 
-def check_path(path: str, own: Sequence[str], others: Mapping[str, Sequence[str]]) -> Finding | None:
-    """`others`: owned paths of the other open branches, by team."""
+TEAM_FOLDERS = ("frontend", "backend", "security", "infra")
+
+
+def check_path(
+    path: str, own: Sequence[str], others: Mapping[str, Sequence[str]], domain: str = "general"
+) -> Finding | None:
+    """`others`: owned paths of the other open branches, by team. `domain`: this branch's own team."""
     if any(path_matches(p, path) for p in own):
         return None
     owner = next(
         (team for team, paths in sorted(others.items()) if any(path_matches(p, path) for p in paths)), None
     )
+    folder = path.split("/")[0]
+    if owner is None and domain != "general" and folder in TEAM_FOLDERS and folder != domain:
+        owner = folder  # frontend/ is the frontend team's, even before a branch claims it
     if owner is None and not own:
         return None  # nobody claims this file and the branch has no fence of its own
-    message = (
-        f"{path} belongs to the {owner} branch" if owner else f"{path} is outside this branch's own paths"
-    )
+    message = f"{path} belongs to the {owner} team" if owner else f"{path} is outside this branch's own paths"
     diff = {
         "kind": "path",
         "path": path,

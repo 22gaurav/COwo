@@ -1,8 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { RUN_STATUS } from "@/lib/domains";
 import type { Branch } from "@/lib/types";
-import { Avatar, Badge, Button } from "../ui";
+import { Avatar, Badge, Button, DomainChip } from "../ui";
 import { useWs } from "../WorkspaceContext";
 
 /** Depth-first order. A branch whose parent is hidden or closed hangs under main. */
@@ -33,7 +34,8 @@ export function Sidebar() {
   );
   const main = branches.find((b) => b.is_main)!;
   return (
-    <nav aria-label="Branches" className="flex h-full flex-col">
+    <nav aria-label="Sessions and branches" className="flex h-full flex-col">
+      <LiveSessions />
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
         <h2 className="font-semibold">Branches</h2>
         {canEdit && <Button small onClick={() => startFork(main)}>New branch</Button>}
@@ -55,8 +57,44 @@ export function Sidebar() {
   );
 }
 
+function LiveSessions() {
+  const { sessions, selected, open, nameOf, loadLoginDemo } = useWs();
+  return (
+    <section aria-labelledby="live-sessions" className="border-b border-line px-2 pt-3 pb-2">
+      <h2 id="live-sessions" className="px-1 pb-1.5 font-semibold">Live Sessions</h2>
+      {sessions.length === 0 && <p className="px-1 pb-1 text-sm text-muted">No agent is working right now.</p>}
+      {loadLoginDemo && <Button small onClick={() => void loadLoginDemo()} className="mx-1 mb-1 md:hidden">Load Login Drift Demo</Button>}
+      <ul className="max-h-60 space-y-0.5 overflow-y-auto">
+        {sessions.map((s) => {
+          const working = s.status === "running" || s.status === "queued";
+          return (
+            <li key={s.id}>
+              <button
+                onClick={() => open(s.branch_id)} aria-current={s.branch_id === selected.id ? "page" : undefined}
+                className={`w-full rounded-lg px-2 py-1.5 text-left ${s.branch_id === selected.id ? "bg-accent-soft" : "hover:bg-sunken"}`}
+              >
+                <span className="flex items-center gap-2">
+                  <span aria-hidden className={`size-2 shrink-0 rounded-full ${working ? "animate-pulse bg-accent" : s.status === "awaiting_approval" ? "bg-danger" : "bg-warn"}`} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{s.branch_title}</span>
+                  <Avatar name={nameOf(s.current_driver_id)} />
+                </span>
+                <span className="mt-1 flex flex-wrap items-center gap-1 pl-4">
+                  <DomainChip id={s.domain_role} />
+                  {s.open_alerts > 0 && <Badge tone="danger">{s.open_alerts} drift</Badge>}
+                  <span className="text-xs text-muted">{RUN_STATUS[s.status]}</span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function Row({ branch, depth }: { branch: Branch; depth: number }) {
-  const { selected, open, nameOf } = useWs();
+  const { selected, open, nameOf, alerts } = useWs();
+  const drift = alerts.filter((a) => a.source_branch_id === branch.id || a.affected_branch_ids.includes(branch.id)).length;
   const active = branch.id === selected.id;
   const isOpen = branch.status === "active" || branch.status === "open_pr";
   return (
@@ -77,7 +115,9 @@ function Row({ branch, depth }: { branch: Branch; depth: number }) {
         </span>
         {!branch.is_main && (
           <span className="mt-1 flex flex-wrap gap-1">
-            {branch.visibility === "private" ? <Badge title="Only you can see this branch"><Lock /> private</Badge> : <Badge>team</Badge>}
+            <DomainChip id={branch.domain_role} />
+            {branch.visibility === "private" && <Badge title="Only you can see this branch"><Lock /> private</Badge>}
+            {isOpen && drift > 0 && <Badge tone="danger" title="Open drift alerts raised by or affecting this branch">{drift} drift</Badge>}
             {branch.status === "open_pr" && <Badge tone="info">open PR</Badge>}
             {branch.status === "merged" && <Badge tone="accent">merged</Badge>}
             {branch.status === "archived" && <Badge>archived</Badge>}

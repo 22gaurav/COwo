@@ -246,6 +246,14 @@ async def test_path_ownership_guard(users, ws):
     ]
 
 
+async def test_a_team_folder_is_guarded_before_anyone_claims_it(users, ws):
+    back = await fork(users.bob, ws, "API")  # a backend branch without owned paths
+    path = f"/branches/{back['id']}/artifacts"
+    write = {"file_path": "frontend/login.tsx", "content": "x"}
+    assert (await users.bob.call("PUT", path, 409, json=write))["error"]["code"] == "PATH_OWNERSHIP_OVERLAP"
+    await users.bob.call("PUT", path, json={"file_path": "docs/login.md", "content": "x"})
+
+
 async def test_overriding_a_path_alert_lets_that_file_through(users, ws):
     await fork(users.alice, ws, "Pages", owned_paths=["frontend/**"])
     back = await fork(users.bob, ws, "API", owned_paths=["backend/**"])

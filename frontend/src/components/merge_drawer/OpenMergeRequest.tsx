@@ -28,7 +28,7 @@ export function OpenMergeRequest() {
         found.unshift(...mine);
         cursor = mine.length === page.items.length ? page.next_cursor : null;
       } while (cursor);
-      if (current) setOwn(found.filter((m) => m.role === "user" || m.role === "assistant"));
+      if (current) setOwn(found.filter((m) => ["user", "assistant"].includes(m.role) && m.content.trim() !== ""));
     })().catch((problem) => current && setLoadError(errorText(problem)));
     return () => { current = false; };
   }, [api, branch.id, branch.head_message_id]);
@@ -62,11 +62,11 @@ export function OpenMergeRequest() {
     >
       <div>
         <h2 className="font-semibold">Merge into main</h2>
-        <p className="text-sm text-muted">The outcome is checked against your team&apos;s decisions before anyone approves it.</p>
+        <p className="text-sm text-muted">The outcome is checked against main&apos;s contracts, security rules and decisions before anyone approves it.</p>
       </div>
       <fieldset className="space-y-2">
         <legend className="sr-only">What to merge</legend>
-        {([["squash", "A summary", "Decisions, facts, constraints and open questions"], ["cherry_pick", "Chosen messages", "Copies the messages you tick, word for word"]] as const).map(
+        {([["squash", "A summary", "Decisions, contracts, facts and open questions"], ["cherry_pick", "Chosen messages", "Copies the messages you tick, word for word"]] as const).map(
           ([value, label, hint]) => (
             <label key={value} className="flex gap-2">
               <input type="radio" name="mode" className="mt-1.5 accent-accent" checked={mode === value} onChange={() => setMode(value)} />

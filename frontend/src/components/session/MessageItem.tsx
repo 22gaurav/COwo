@@ -1,6 +1,7 @@
 "use client";
 
 import { memo } from "react";
+import { prose, STEP_NAME } from "@/lib/domains";
 import { time, usd } from "@/lib/format";
 import type { Message } from "@/lib/types";
 import { Avatar, Badge, Button } from "../ui";
@@ -19,6 +20,7 @@ const RECORDS: Partial<Record<Message["role"], string>> = {
   rebase_sync: "Synced from main",
   compaction: "Summary of earlier messages",
   system: "System",
+  handoff: "Hand-off",
 };
 
 export const MessageItem = memo(function MessageItem({ message, author, focused, onFork, onOpenBranch }: Props) {
@@ -43,19 +45,36 @@ export const MessageItem = memo(function MessageItem({ message, author, focused,
           )}
           {fork}
         </header>
-        {role === "squash_commit" ? <Markdown>{content}</Markdown> : (
+        {role === "squash_commit" || role === "handoff" ? <Markdown>{content}</Markdown> : (
           <details><summary className="text-sm text-muted">Show what was added</summary><div className="mt-2"><Markdown>{content}</Markdown></div></details>
         )}
       </article>
     );
   }
 
-  const isUser = role === "user";
+  const isUser = role === "user" || role === "steer";
+  const step = !isUser && meta.run_id && meta.step_type;
+  if (step) {
+    const text = prose(content);
+    return (
+      <article id={`m-${message.id}`} className={`${frame} px-1`}>
+        <details open={focused || undefined} className="text-sm">
+          <summary className="text-muted">
+            Agent, {STEP_NAME[step].toLowerCase()} step{meta.aborted ? " (stopped)" : ""} {time(message.created_at)}
+            {meta.cost_micro_usd !== undefined && ` ${usd(meta.cost_micro_usd)}`}
+          </summary>
+          <div className="mt-2 text-base">{text ? <Markdown>{text}</Markdown> : <p className="text-muted">No text. See Contracts &amp; Rules for what it changed.</p>}</div>
+        </details>
+      </article>
+    );
+  }
   return (
     <article id={`m-${message.id}`} className={`${frame} px-1 py-1`}>
       <header className="mb-1 flex min-h-8 flex-wrap items-center gap-2 text-sm">
         {isUser && <Avatar name={author} />}
         <span className="font-semibold">{isUser ? author : "Assistant"}</span>
+        {role === "steer" && <Badge tone="info">steered the agent</Badge>}
+        {role === "user" && meta.run_id && <Badge tone="accent">started an agent run</Badge>}
         <span className="text-muted">{time(message.created_at)}</span>
         {!isUser && meta.model && <span className="text-muted">{meta.model}</span>}
         {!isUser && meta.cost_micro_usd !== undefined && (

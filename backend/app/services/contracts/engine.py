@@ -81,7 +81,7 @@ async def path_finding(db: AsyncSession, branch: Branch, path: str) -> Finding |
     workspace = await db.get_one(Workspace, branch.workspace_id)
     if not workspace.enforce_path_ownership:
         return None
-    return check_path(path, branch.owned_paths, await foreign_paths(db, branch))
+    return check_path(path, branch.owned_paths, await foreign_paths(db, branch), branch.domain_role)
 
 
 async def _findings(db: AsyncSession, branch: Branch) -> list[Finding]:
@@ -98,7 +98,7 @@ async def _findings(db: AsyncSession, branch: Branch) -> list[Finding]:
             .where(WorkspaceArtifact.branch_id == branch.id, WorkspaceArtifact.is_merged.is_(False))
             .order_by(WorkspaceArtifact.file_path)
         )
-        findings += [f for p in paths if (f := check_path(p, branch.owned_paths, others))]
+        findings += [f for p in paths if (f := check_path(p, branch.owned_paths, others, branch.domain_role))]
     return findings
 
 
