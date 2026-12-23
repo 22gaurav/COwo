@@ -254,6 +254,16 @@ async def test_a_team_folder_is_guarded_before_anyone_claims_it(users, ws):
     await users.bob.call("PUT", path, json={"file_path": "docs/login.md", "content": "x"})
 
 
+async def test_branches_of_one_team_share_its_files(users, ws):
+    await fork(users.bob, ws, "API", domain_role="backend", owned_paths=["backend/**"])
+    second = await fork(users.bob, ws, "Profile API", domain_role="backend")
+    path = f"/branches/{second['id']}/artifacts"
+    await users.bob.call("PUT", path, json={"file_path": "backend/profile.py", "content": "pass"})
+    pages = await fork(users.alice, ws, "Pages", domain_role="frontend")
+    write = {"file_path": "backend/profile.py", "content": "x"}
+    await users.alice.call("PUT", f"/branches/{pages['id']}/artifacts", 409, json=write)
+
+
 async def test_overriding_a_path_alert_lets_that_file_through(users, ws):
     await fork(users.alice, ws, "Pages", owned_paths=["frontend/**"])
     back = await fork(users.bob, ws, "API", owned_paths=["backend/**"])

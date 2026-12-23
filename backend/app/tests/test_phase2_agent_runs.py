@@ -13,6 +13,7 @@ from app.services.agent_runner.runner import recover_interrupted_runs, runs
 from app.services.agent_runner.work import parse_work
 from app.services.contracts.ledger import prompt_context
 from app.services.dag.ancestry import context_ancestry
+from app.services.llm_router.mock import MockLLMProvider
 from app.services.llm_router.prompt import build_plan
 from app.tests.helpers import (
     Socket,
@@ -20,6 +21,7 @@ from app.tests.helpers import (
     fork,
     in_step,
     kinds,
+    say,
     scalar,
     send_raw,
     sql,
@@ -417,6 +419,42 @@ async def test_prompt_layers_hold_sorted_contracts_and_stay_stable(users, ws):
     # Within one run only the first step writes the cached prefix; steps after it read it.
     usage = [s["token_usage"] for s in run["steps"] if s["token_usage"].get("model")]
     assert [u["cache_write_tokens"] for u in usage[1:]] == [0, 0] and usage[1]["cache_read_tokens"] > 0
+
+
+async def test_compaction_never_drops_contracts_or_security_rules(users, ws, settings, monkeypatch):
+    await add_contract(ws, "POST /api/v1/login")
+    await users.alice.post(
+        f"/workspaces/{ws.id}/security-invariants",
+        {
+            "rule_key": "no_raw_token_in_json_body",
+            "severity": "blocker",
+            "statement": "Tokens travel in HttpOnly cookies",
+            "rule_spec": {
+                "kind": "forbid_response_fields",
+                "fields": ["access_token"],
+                "applies_to": "api_route",
+            },
+        },
+        201,
+    )
+    sent = []
+    original = MockLLMProvider.stream
+
+    def spy(self, request, model, api_key):
+        sent.append(request.plan)
+        return original(self, request, model, api_key)
+
+    monkeypatch.setattr(MockLLMProvider, "stream", spy)
+    for i in range(4):
+        await say(users.alice, ws.main, f"point {i} " + "detail " * 60)
+    settings(context_budget_tokens=1500)
+    await say(users.alice, ws.main, "after compaction")
+
+    page = await users.alice.get(f"/branches/{ws.main}/messages")
+    assert "compaction" in [m["role"] for m in page["items"]]
+    before, after = sent[0], sent[-1]
+    assert "POST /api/v1/login" in after.system_text and "no_raw_token_in_json_body" in after.system_text
+    assert after.system_text == before.system_text
 
 
 async def test_main_ledger_change_is_not_in_the_past_messages(users, ws):

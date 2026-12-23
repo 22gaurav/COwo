@@ -356,8 +356,10 @@ def check_path(
     """`others`: owned paths of the other open branches, by team. `domain`: this branch's own team."""
     if any(path_matches(p, path) for p in own):
         return None
+    # Branches of one team share its files, so another backend branch's claim does not block a backend branch.
+    rivals = {team: paths for team, paths in others.items() if team != domain or domain == "general"}
     owner = next(
-        (team for team, paths in sorted(others.items()) if any(path_matches(p, path) for p in paths)), None
+        (team for team, paths in sorted(rivals.items()) if any(path_matches(p, path) for p in paths)), None
     )
     folder = path.split("/")[0]
     if owner is None and domain != "general" and folder in TEAM_FOLDERS and folder != domain:
