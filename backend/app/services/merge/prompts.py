@@ -25,6 +25,11 @@ person accepted.
 - constraints: limits the team must respect, such as budgets, deadlines and rules.
 - facts: information that was established and will matter later.
 - open_questions: what is still undecided.
+- contracts: API routes, database tables, environment variables and shared types that people agreed to add, change, \
+remove, or that this work relies on (action "use"). Give the complete contract. contract_key looks like \
+"POST /api/v1/login", "table:users", "env:NAME" or "type:User". fields holds the response fields of a route, the \
+columns of a table, or the fields of a type. Leave a contract out when its fields were not discussed. Never include \
+the value of a variable or secret.
 - evidence_message_ids: ids of every message you relied on. Each item also lists its own.
 
 Each statement is one self-contained sentence in the language of the discussion. topic_key is a short lowercase label \

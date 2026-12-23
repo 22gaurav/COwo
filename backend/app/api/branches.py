@@ -27,6 +27,7 @@ from app.services.agent_runner.control import close_branch_runs
 from app.services.agent_runner.runner import runs
 from app.services.audit import record_audit
 from app.services.chat import Turn, begin_turn, registry, relay, replay
+from app.services.contracts import engine
 from app.services.dag.ancestry import history_page
 from app.services.dag.branches import ensure_branch_slot, fork_branch, is_main, lock_branch, main_branch
 from app.services.llm_router.catalog import all_models, validate_choice
@@ -253,6 +254,8 @@ async def patch_branch(
     runs.visibility_changed(branch)
     if body.status == "archived":
         await close_branch_runs(branch.id, "BRANCH_CLOSED")
+    if {"status", "domain_role", "owned_paths"} & changes.keys():
+        await engine.recheck(branch.id)
     if branch.assigned_to_user_id and "assigned_to_user_id" in changes:
         await hub.branch_event(
             branch, "branch_assigned", {"assigned_to_user_id": str(branch.assigned_to_user_id)}

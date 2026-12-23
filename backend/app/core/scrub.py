@@ -12,6 +12,7 @@ _PATTERNS = [
     re.compile(r"\bant-[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\bgsk_[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\bAIza[A-Za-z0-9_\-]{6,}"),
+    re.compile(r"\bcowo_[A-Za-z0-9_\-]{20,}"),  # integration tokens
     re.compile(r"\bAQ\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*"),  # JWT
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{8,}"),

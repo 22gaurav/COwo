@@ -7,7 +7,18 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import billing, branches, health, merges, runs, workspaces, ws
+from app.api import (
+    artifacts,
+    billing,
+    branches,
+    contracts,
+    health,
+    integrations,
+    merges,
+    runs,
+    workspaces,
+    ws,
+)
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.scrub import configure_logging
@@ -57,7 +68,18 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
     api = APIRouter(prefix="/api/v1")
-    for module in (health, workspaces, branches, runs, merges, billing, ws):
+    for module in (
+        health,
+        workspaces,
+        branches,
+        runs,
+        contracts,
+        artifacts,
+        merges,
+        billing,
+        integrations,
+        ws,
+    ):
         api.include_router(module.router)
     app.include_router(api)
     app.include_router(health.router, include_in_schema=False)  # platform probes hit the bare paths

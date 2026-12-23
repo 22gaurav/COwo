@@ -26,6 +26,7 @@ from app.services.contracts.validator import (
     check_use,
 )
 from app.services.dag.branches import is_main, lock_branch
+from app.services.merge.gate import refresh_gate
 from app.services.realtime.hub import hub
 
 OPEN_BRANCH = ("active", "open_pr")
@@ -194,7 +195,15 @@ async def check_branch(
     """
     branch = await lock_branch(db, branch_id)
     result = CheckResult(branch)
-    if is_main(branch) or branch.status not in OPEN_BRANCH:
+    if is_main(branch):
+        return result
+    if branch.status not in OPEN_BRANCH:
+        # Merged or archived: nothing left to fix. Overrides stay on record, and still hold after a revert.
+        for alert in await live_alerts(db, branch.id):
+            if alert.status == "open":
+                alert.status = "resolved"
+                result.resolved.append(alert)
+        await db.flush()
         return result
     findings = await _findings(db, branch) + list(semantic or [])
     wanted = {f.fingerprint: f for f in findings}
@@ -219,7 +228,8 @@ async def check_branch(
 
 
 async def announce(result: CheckResult) -> None:
-    """Call after the commit."""
+    """Call after the commit: tells the team, and opens or closes the branch's merge gate."""
+    await refresh_gate(result.branch)
     for name, alerts in (("drift_alert_created", result.created), ("drift_alert_resolved", result.resolved)):
         for alert in alerts:
             await announce_alert(result.branch, alert, name)
@@ -239,6 +249,15 @@ async def announce_alert(branch: Branch, alert: DriftAlert, event: str) -> None:
         await hub.branch_event(private, event, {**data, "affected_branch_ids": [str(private.id)]})
 
 
+async def recheck(branch_id: uuid.UUID) -> CheckResult:
+    """The check in a transaction of its own, announced."""
+    async with session_scope() as db:  # one branch lock at a time
+        result = await check_branch(db, branch_id)
+        await db.commit()
+    await announce(result)
+    return result
+
+
 async def recheck_dependents(
     workspace_id: uuid.UUID, keys: Iterable[str] | None = None, *, skip: uuid.UUID | None = None
 ) -> None:
@@ -254,12 +273,29 @@ async def recheck_dependents(
     async with session_scope() as db:
         branch_ids = sorted(await db.scalars(stmt))
     for branch_id in branch_ids:
-        if branch_id == skip:
+        if branch_id != skip:
+            await recheck(branch_id)
+
+
+def conflict_findings(report: Sequence[dict[str, Any]]) -> list[Finding]:
+    """From judged pairs of statements. Contradictions warn and unclear pairs inform, but neither blocks:
+    a person decides about wording."""
+    findings = []
+    for item in report:
+        severity = {"CONTRADICTION": "warning", "AMBIGUITY": "info"}.get(item["classification"])
+        if severity is None or item["decision_id"] is None:
             continue
-        async with session_scope() as db:  # one branch lock at a time
-            result = await check_branch(db, branch_id)
-            await db.commit()
-        await announce(result)
+        proposed, existing = item["proposed_statement"], item["existing_statement"]
+        diff = {
+            "kind": item["classification"].lower(),
+            "path": item["topic_key"],
+            "expected": existing,
+            "proposed": proposed,
+        }
+        verb = "contradicts" if severity == "warning" else "may not fit"
+        message = f"[{item['topic_key']}] “{proposed}” {verb} the recorded decision “{existing}”"
+        findings.append(Finding("SEMANTIC_CONFLICT", severity, message, diff=diff))
+    return list({f.fingerprint: f for f in findings}.values())
 
 
 async def alert_summary(db: AsyncSession, branch: Branch) -> str:

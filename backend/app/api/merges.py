@@ -25,12 +25,15 @@ from app.core.rbac import (
 from app.db.session import get_db
 from app.models import Branch, Decision, MergeRequest, User, WorkspaceMember
 from app.models.collab import MR_OPEN_STATUSES
+from app.services.agent_runner.control import close_branch_runs
 from app.services.audit import record_audit
 from app.services.chat import registry
+from app.services.contracts import engine
 from app.services.dag.ancestry import branch_delta
 from app.services.dag.branches import is_main, lock_branch, main_branch
 from app.services.merge import commit
 from app.services.merge.analysis import ANALYZE_JOB, conversation
+from app.services.merge.gate import CHECKED
 from app.services.realtime.hub import hub
 from app.workers.queue import JobQueue, get_job_queue
 
@@ -71,7 +74,8 @@ class MergeRequestOut(Out):
     selected_msg_ids: list[uuid.UUID]
     squash_summary: dict[str, Any] | None
     conflict_report: dict[str, Any] | None
-    status: Literal["analyzing", "ready", "conflicted", "merged", "rejected", "reverted"]
+    proposed_contract_changes: list[dict[str, Any]]
+    status: Literal["analyzing", "ready", "conflicted", "blocked_by_drift", "merged", "rejected", "reverted"]
     merged_version: int | None
     reverted_version: int | None
     author_id: uuid.UUID
@@ -94,7 +98,7 @@ class RevertOut(Out):
 
 class DecisionOut(Out):
     id: uuid.UUID
-    source_branch_id: uuid.UUID
+    source_branch_id: uuid.UUID | None
     source_message_id: uuid.UUID | None
     merge_request_id: uuid.UUID | None
     topic_key: str
@@ -242,7 +246,7 @@ async def get_merge_request(
     mr, source, member = await _load(db, mr_id, user)
     main = await main_branch(db, mr.workspace_id)
     head = (mr.conflict_report or {}).get("source_head_id")
-    stale = mr.status in ("ready", "conflicted") and (
+    stale = mr.status in CHECKED and (
         main.version != mr.target_base_ver or (head is not None and head != str(source.head_message_id))
     )
     return MergeRequestDetail(
@@ -252,6 +256,13 @@ async def get_merge_request(
         is_stale=stale,
         delta=[message_out(m) for m in conversation(await branch_delta(db, source))],
     )
+
+
+async def _contracts_moved(workspace_id: uuid.UUID, keys: list[str]) -> None:
+    """main's contracts changed: tell everyone, and check the branches that rely on them right away."""
+    if keys:
+        await hub.broadcast(workspace_id, "contract_updated", {"contract_keys": keys})
+        await engine.recheck_dependents(workspace_id, keys)
 
 
 @router.post("/merge-requests/{mr_id}/approve", response_model=MergeRequestOut)
@@ -270,6 +281,12 @@ async def approve_merge_request(
     )
     if stored := await idempotent.claim():
         return stored[1]
+    # First on its own, so that a new alert is stored and announced even though the merge is refused.
+    result = await engine.recheck(mr.source_branch_id)
+    if result.blockers and mr.status in CHECKED:
+        raise commit.blocked_by_drift(result.blockers)
+    if registry.busy.get(mr.source_branch_id) == "agent":
+        raise AppError(409, "BRANCH_BUSY", "An agent is still working in this branch. Pause it first.")
     mr, target, source = await commit.approve(
         db,
         mr_id,
@@ -285,6 +302,9 @@ async def approve_merge_request(
         target, "main_updated", {"version": target.version, "merge_request_id": str(mr.id)}
     )
     await hub.branch_event(source, "branch_updated")
+    await close_branch_runs(source.id, "BRANCH_CLOSED")
+    await engine.recheck(source.id)
+    await _contracts_moved(mr.workspace_id, [c["contract_key"] for c in mr.proposed_contract_changes])
     return out
 
 
@@ -326,7 +346,7 @@ async def recheck_merge_request(
     body = body or RecheckIn()
     _, source, _ = await _load(db, mr_id, user, "editor")
     mr = await commit.lock_merge_request(db, mr_id)
-    if mr.status not in ("ready", "conflicted"):
+    if mr.status not in CHECKED:
         raise AppError(409, "NOT_CHECKABLE", f"This merge request is {mr.status}")
     if source.id in registry.busy:
         raise AppError(409, "BRANCH_BUSY", "Wait for the current reply to finish")
@@ -347,12 +367,14 @@ async def revert_merge_request(
 ) -> RevertOut:
     _, _, member = await _load(db, mr_id, user)
     await _require_approver(db, member)
-    mr, target, source, how = await commit.revert(db, mr_id, actor_id=user.id)
+    mr, target, source, how, contract_keys = await commit.revert(db, mr_id, actor_id=user.id)
     await db.commit()
     await hub.branch_event(
         target, "main_updated", {"version": target.version, "merge_request_id": str(mr.id)}
     )
     await hub.branch_event(source, "branch_updated")
+    await engine.recheck(source.id)
+    await _contracts_moved(mr.workspace_id, contract_keys)
     return RevertOut(merge_request=MergeRequestOut.model_validate(mr), how=how)  # type: ignore[arg-type]
 
 

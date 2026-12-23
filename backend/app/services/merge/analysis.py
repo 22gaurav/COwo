@@ -1,4 +1,7 @@
-"""Stages 1 and 2: extract the outcome of a branch, then check it against the Decision Ledger."""
+"""Stages 1 and 2: extract the outcome of a branch, then check it against main.
+
+The contract and security check is deterministic and always runs. The model-based comparison of decisions
+comes second, and when it fails, a person reviews instead."""
 
 import json
 import logging
@@ -15,12 +18,17 @@ from app.core.errors import AppError
 from app.db.session import session_scope
 from app.models import Branch, Decision, MergeRequest, Message
 from app.services.billing.background import billed_completion
+from app.services.contracts import engine
+from app.services.contracts.ledger import active_contracts, planned_changes, record_proposals
+from app.services.contracts.schemas import Proposal
 from app.services.dag.ancestry import branch_delta
-from app.services.dag.branches import main_branch
+from app.services.dag.branches import lock_branch, main_branch
 from app.services.llm_router.prompt import plan_tokens
 from app.services.llm_router.types import LLMRequest, ProviderError
+from app.services.merge.gate import status_for
 from app.services.merge.prompts import extract_request, judge_request, slug
 from app.services.merge.schemas import Extraction, Judgement, Strict
+from app.services.merge.scope import scoped_proposals
 from app.services.people import display_names
 from app.services.realtime.hub import hub
 from app.workers.queue import job
@@ -116,10 +124,19 @@ async def extract(
         )
         request = extract_request(messages, names, list(topics))
     completion = await _ask(mr.workspace_id, source, payer_id, request, first=True)
-    summary = _parse(completion.text, Extraction).model_dump()
+    extraction = _parse(completion.text, Extraction)
+    summary = extraction.model_dump()
     refs = {f"m{i}": str(m.id) for i, m in enumerate(messages, 1)}
-    for section in ("decisions", "facts", "constraints", "open_questions"):
+    for section in ("decisions", "contracts", "facts", "constraints", "open_questions"):
         _resolve(summary[section], refs)
+    try:
+        # Kept in canonical form: validated here, compared by the drift engine, shown to the reviewer.
+        summary["contracts"] = [
+            {**c.proposal().model_dump(), "evidence_message_ids": raw["evidence_message_ids"]}
+            for c, raw in zip(extraction.contracts, summary["contracts"], strict=True)
+        ]
+    except ValidationError:
+        raise NeedsHumanReview("The automatic check described a contract that is not valid.") from None
     cited = [ref for ref in dict.fromkeys(summary["evidence_message_ids"]) if ref in refs]
     summary["evidence_message_ids"] = [refs[ref] for ref in cited]
     spec = completion.candidate.spec
@@ -204,8 +221,24 @@ async def analyze(merge_request_id: str, payer_id: str) -> None:
     except Exception:
         logger.exception("merge analysis crashed")
         report.update(manual_review=True, manual_review_reason="The automatic check failed unexpectedly.")
-    contradiction = any(i["classification"] == "CONTRADICTION" for i in report["items"])
-    status = "conflicted" if contradiction or report["manual_review"] else "ready"
+
+    async with session_scope() as db:
+        locked = await lock_branch(db, source.id)
+        if summary:
+            # What an agent or a teammate recorded for a contract beats what a model read in the chat.
+            found = [
+                Proposal.model_validate({k: v for k, v in c.items() if k != "evidence_message_ids"})
+                for c in summary["contracts"]
+            ]
+            await record_proposals(db, locked, found, only_new=True)
+        judged = summary is not None and not report["manual_review"]
+        result = await engine.check_branch(
+            db, source.id, semantic=engine.conflict_findings(report["items"]) if judged else None
+        )
+        proposals = await scoped_proposals(db, mr, locked, summary)
+        changes = planned_changes(proposals, await active_contracts(db, mr.workspace_id))
+        await db.commit()
+    status = status_for(report, len(result.blockers))
 
     async with session_scope() as db:
         saved = await db.scalar(
@@ -214,12 +247,14 @@ async def analyze(merge_request_id: str, payer_id: str) -> None:
             .values(
                 squash_summary=json.loads(json.dumps(summary)),
                 conflict_report=report,
+                proposed_contract_changes=changes,
                 target_base_ver=base_version,
                 status=status,
             )
             .returning(MergeRequest.id)
         )
         await db.commit()
+    await engine.announce(result)
     if saved:
         await hub.branch_event(source, "pr_analyzed", {"merge_request_id": str(mr.id), "status": status})
 

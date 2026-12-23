@@ -10,11 +10,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, not_found
 from app.core.ids import uuid7
-from app.models import Branch, Decision, MergeRequest, Message
+from app.models import Branch, Decision, DriftAlert, MergeRequest, Message, WorkspaceArtifact
 from app.services.audit import record_audit
+from app.services.contracts.engine import check_branch
+from app.services.contracts.ledger import (
+    active_contracts,
+    describe_changes,
+    planned_changes,
+    undo_merge,
+    write_contract,
+)
 from app.services.dag.ancestry import branch_delta
 from app.services.dag.branches import append_message, lock_branch, main_branch
 from app.services.merge.analysis import conversation, ledger_claims
+from app.services.merge.gate import CHECKED
+from app.services.merge.scope import scoped_files, scoped_proposals
 from app.services.people import display_names
 
 
@@ -66,6 +76,15 @@ def render_summary(title: str, summary: dict[str, Any], skipped_claims: set[int]
     return "\n\n".join(parts)
 
 
+def blocked_by_drift(blockers: list[DriftAlert]) -> AppError:
+    return AppError(
+        409,
+        "BLOCKED_BY_DRIFT",
+        "This branch still breaks a contract or a security rule. Fix it, or override each blocker.",
+        {"alert_ids": [str(a.id) for a in blockers], "messages": [a.message for a in blockers]},
+    )
+
+
 async def approve(
     db: AsyncSession,
     mr_id: uuid.UUID,
@@ -81,7 +100,7 @@ async def approve(
         raise not_found("Merge request")
     target = await lock_branch(db, target_id)  # SELECT ... FOR UPDATE: one approval at a time
     mr = await lock_merge_request(db, mr_id)
-    if mr.status not in ("ready", "conflicted"):
+    if mr.status not in CHECKED:
         raise AppError(409, "NOT_MERGEABLE", f"This merge request is {mr.status}")
     if target.version != mr.target_base_ver:
         raise AppError(
@@ -110,6 +129,18 @@ async def approve(
     if mr.squash_summary is None and mr.mode == "squash" and not manual_summary:
         raise AppError(
             422, "SUMMARY_REQUIRED", "Write a summary for main, because the automatic one is missing"
+        )
+
+    # The gate that counts: run again under the locks, whatever the status said a moment ago.
+    if blockers := (await check_branch(db, source.id)).blockers:
+        raise blocked_by_drift(blockers)
+    contracts = await active_contracts(db, mr.workspace_id, lock=True)
+    changes = planned_changes(await scoped_proposals(db, mr, source, mr.squash_summary), contracts)
+    if changes != mr.proposed_contract_changes:
+        raise AppError(
+            409,
+            "STALE_CONTRACTS",
+            "The contracts have changed since this was checked. Run the check again.",
         )
 
     # Contradictions are never settled silently: each needs an explicit choice.
@@ -157,6 +188,8 @@ async def approve(
     copies: dict[str, uuid.UUID] = {}
     if mr.mode == "squash":
         body = manual_summary or render_summary(source.title, mr.squash_summary or {}, skipped)
+        if changes:
+            body += f"\n\nContract changes:\n{describe_changes(changes)}"
         record = await append_message(
             db, target, role="squash_commit", content=body, author_id=reviewer_id, meta=meta
         )
@@ -180,6 +213,33 @@ async def approve(
             )
             copies[str(message.id)] = copy.id
         record_id = copy.id
+        if changes:
+            await append_message(
+                db,
+                target,
+                role="squash_commit",
+                content=f"Contract changes from “{source.title}”:\n{describe_changes(changes)}",
+                author_id=reviewer_id,
+                meta=meta,
+            )
+
+    for change in changes:
+        current = contracts.get((change["contract_type"], change["contract_key"]))
+        await write_contract(
+            db,
+            mr.workspace_id,
+            contract_type=change["contract_type"],
+            contract_key=change["contract_key"],
+            schema=change["after"],
+            current=current,
+            owner_domain=current.owner_domain if current else source.domain_role,
+            owner_branch_id=source.id,
+            merge_request_id=mr.id,
+        )
+    drafts = update(WorkspaceArtifact).where(WorkspaceArtifact.branch_id == source.id)
+    if (files := await scoped_files(db, mr)) is not None:
+        drafts = drafts.where(WorkspaceArtifact.file_path.in_(files))
+    await db.execute(drafts.values(is_merged=True))
 
     same_topic = {(d.topic_key, d.statement.strip().lower()) for d in active.values()}
     for index, claim in enumerate(ledger_claims(mr.squash_summary) if mr.squash_summary else []):
@@ -216,6 +276,7 @@ async def approve(
             "version": target.version,
             "resolutions": {str(k): v for k, v in choice.items()},
             "manual_review": bool(report.get("manual_review")),
+            "contracts": [c["contract_key"] for c in changes],
         },
     )
     await db.flush()
@@ -224,7 +285,7 @@ async def approve(
 
 async def revert(
     db: AsyncSession, mr_id: uuid.UUID, *, actor_id: uuid.UUID
-) -> tuple[MergeRequest, Branch, Branch, str]:
+) -> tuple[MergeRequest, Branch, Branch, str, list[str]]:
     target_id = await db.scalar(select(MergeRequest.target_branch_id).where(MergeRequest.id == mr_id))
     if target_id is None:
         raise not_found("Merge request")
@@ -271,6 +332,10 @@ async def revert(
         .values(status="superseded")
         .execution_options(synchronize_session=False)
     )
+    contract_keys = await undo_merge(db, mr.workspace_id, mr.id)
+    await db.execute(
+        update(WorkspaceArtifact).where(WorkspaceArtifact.branch_id == source.id).values(is_merged=False)
+    )
     mr.status, mr.reverted_version = "reverted", target.version
     if source.status == "merged":
         source.status = "active"  # so the team can fix it and propose it again
@@ -281,10 +346,10 @@ async def revert(
         action="merge_request.reverted",
         target_type="merge_request",
         target_id=mr.id,
-        payload={"how": how, "version": target.version},
+        payload={"how": how, "version": target.version, "contracts": contract_keys},
     )
     await db.flush()
-    return mr, target, source, how
+    return mr, target, source, how, contract_keys
 
 
 async def _merge_record(db: AsyncSession, mr: MergeRequest) -> str:

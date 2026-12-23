@@ -348,7 +348,14 @@ def groq_json(payload) -> httpx.Response:
     )
 
 
-EMPTY = {"decisions": [], "facts": [], "constraints": [], "open_questions": [], "evidence_message_ids": []}
+EMPTY = {
+    "decisions": [],
+    "contracts": [],
+    "facts": [],
+    "constraints": [],
+    "open_questions": [],
+    "evidence_message_ids": [],
+}
 
 
 async def test_untrusted_text_is_escaped_and_delimited(users, ws, settings, groq):

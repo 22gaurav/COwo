@@ -17,6 +17,7 @@ from app.services.llm_router.types import Finished, LLMRequest, ProviderEvent, T
 _LABELLED = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?(decision|fact|constraint|question)\s*(?:[\[(]([^\])]+)[\])])?\s*:\s*(.+?)\s*$"
 )
+_CONTRACT = re.compile(r"(?im)^\s*(?:[-*]\s*)?contract\s*\(([^)]+)\)\s*:\s*(.+?)\s*$")
 _IMPLICIT = re.compile(
     r"(?i)\b(?:we (?:decided|agreed|chose|will use|will go with)|let'?s (?:use|go with)|decided to)\b[^.!?\n]*"  # noqa: E501
 )
@@ -41,6 +42,7 @@ def _topic(statement: str, explicit: str | None) -> str:
 def _extract(payload: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "decisions": [],
+        "contracts": [],
         "facts": [],
         "constraints": [],
         "open_questions": [],
@@ -63,6 +65,9 @@ def _extract(payload: dict[str, Any]) -> dict[str, Any]:
             else:
                 point = {"statement": text, "evidence_message_ids": [message["id"]]}
                 out["facts" if kind.lower() == "fact" else "open_questions"].append(point)
+        for key, listed in _CONTRACT.findall(content):
+            found = True
+            out["contracts"].append(_contract(key.strip(), listed, message["id"]))
         if not found:
             for match in _IMPLICIT.finditer(content):
                 found = True
@@ -77,6 +82,31 @@ def _extract(payload: dict[str, Any]) -> dict[str, Any]:
         if found:
             out["evidence_message_ids"].append(message["id"])
     return out
+
+
+def _contract(key: str, listed: str, message_id: str) -> dict[str, Any]:
+    """`Contract (POST /api/v1/logout): ok:boolean, reason?:string`"""
+    fields = []
+    for part in listed.split(","):
+        name, _, kind = part.strip().partition(":")
+        fields.append(
+            {
+                "name": name.removesuffix("?"),
+                "type": kind.strip() or "string",
+                "required": not name.endswith("?"),
+                "nullable": False,
+            }
+        )
+    kinds = {"table:": "db_table", "env:": "env_var", "type:": "shared_type"}
+    return {
+        "contract_type": next((v for k, v in kinds.items() if key.startswith(k)), "api_route"),
+        "contract_key": key,
+        "action": "define",
+        "auth": "unspecified",
+        "request_fields": [],
+        "fields": fields,
+        "evidence_message_ids": [message_id],
+    }
 
 
 def _norm(text: str) -> str:

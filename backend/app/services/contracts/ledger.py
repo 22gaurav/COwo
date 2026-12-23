@@ -123,9 +123,7 @@ async def write_contract(
         contract_type=contract_type,
         contract_key=contract_key,
         schema_json=schema,
-        version=current.version + 1
-        if current
-        else await _next_version(db, workspace_id, contract_type, contract_key),
+        version=await _next_version(db, workspace_id, contract_type, contract_key),
         owner_branch_id=owner_branch_id,
         owner_domain=owner_domain,
         merge_request_id=merge_request_id,
@@ -139,7 +137,7 @@ async def write_contract(
 
 
 async def _next_version(db: AsyncSession, workspace_id: uuid.UUID, contract_type: str, key: str) -> int:
-    """A contract that comes back after being removed continues its version numbers."""
+    """Counts every version ever recorded, so a number is not reused after a revert or a removal."""
     last = await db.scalar(
         select(Contract.version)
         .where(
@@ -204,3 +202,28 @@ async def prompt_context(db: AsyncSession, workspace_id: uuid.UUID) -> str:
             )
             parts.append(f"<{tag}>\n{lines}\n</{tag}>")
     return "\n\n".join(parts)
+
+
+async def undo_merge(db: AsyncSession, workspace_id: uuid.UUID, merge_request_id: uuid.UUID) -> list[str]:
+    """Puts back what a merge changed, except where the ledger has moved on since. Returns the keys."""
+    active = await active_contracts(db, workspace_id, lock=True)
+    retired = await db.scalars(
+        select(Contract).where(
+            Contract.workspace_id == workspace_id, Contract.retired_by_merge_id == merge_request_id
+        )
+    )
+    before = {(c.contract_type, c.contract_key): c for c in retired}
+    added = {k for k, c in active.items() if c.merge_request_id == merge_request_id}
+    restored = []
+    for key in sorted(added | {k for k in before if k not in active}):
+        if key in added:
+            active[key].status = "superseded"
+            await db.flush()
+        if old := before.get(key):
+            old.status, old.superseded_by_id, old.retired_by_merge_id = "active", None, None
+            await db.flush()
+            if key in added:
+                active[key].superseded_by_id = old.id
+        restored.append(key[1])
+    await db.flush()
+    return restored
